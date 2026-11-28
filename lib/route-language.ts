@@ -1,10 +1,10 @@
-import { activities, changeActivity, KM_PER_MILE, type Activity, type Plan, type Workout } from "./model";
+import { activities, changeActivity, KM_PER_MILE, type Activity, type DraftPlan, type Workout } from "./model";
 
 const numbers: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, fifteen: 15, twenty: 20, thirty: 30 };
 const quantity = "(\\d+(?:\\.\\d+)?|" + Object.keys(numbers).join("|") + ")";
 const measure = quantity + "(?:[ -])(miles?|mi|kilomet(?:er|re)s?|km|minutes?|mins?|hours?|hrs?)\\b";
 
-export function interpretRoute(prompt: string, original: Plan) {
+export function interpretRoute(prompt: string, original: DraftPlan) {
   const text = prompt.toLowerCase().replaceAll(/\s+/g, " ").trim();
   let plan = { ...original };
   const changes: string[] = [];

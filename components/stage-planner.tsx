@@ -1,22 +1,12 @@
 "use client";
 import { useState } from "react";
-import { ArrowRight, Check, ChevronDown, MapPin, Plus, Route as RouteIcon, SlidersHorizontal, Sparkles, Timer, X } from "lucide-react";
-import { activities, changeActivity, corridorGroups, formatDistance, importanceLevels, inKm, inUnits, surfaceGroups, workoutKinds, type Activity, type Plan, type Units, type Workout } from "@/lib/model";
+import { ArrowRight, Check, ChevronDown, Plus, Sparkles, X } from "lucide-react";
+import { corridorGroups, formatDistance, importanceLevels, inKm, inUnits, surfaceGroups, workoutKinds, type DraftPlan, type Plan, type Workout } from "@/lib/model";
 import { interpretRoute } from "@/lib/route-language";
 import { workoutMeters } from "@/lib/route-intelligence";
-import { ActivityChoices, PlanFields, type FieldsProps } from "./wizard";
+import type { FieldsProps } from "./wizard";
 
-export type PlanningMode = "quick" | "personal" | "advanced";
-const modes = [
-  ["quick", "Quick Generate", Timer],
-  ["personal", "Personalized Route", RouteIcon],
-  ["advanced", "Advanced Builder", SlidersHorizontal],
-] as const;
-export function ModePicker({ mode, select }: { mode: PlanningMode; select: (mode: PlanningMode) => void }) {
-  return <nav className="planning-modes" aria-label="Planning mode">{modes.map(([value, name, Icon]) => <button type="button" key={value} aria-pressed={mode === value} onClick={() => select(value)}><Icon size={17}/>{name}</button>)}</nav>;
-}
-
-export function LanguagePlanner({ plan, apply }: { plan: Plan; apply: (plan: Plan, workout: boolean) => void }) {
+export function LanguagePlanner({ plan, apply }: { plan: DraftPlan; apply: (plan: DraftPlan, workout: boolean) => void }) {
   const [prompt, setPrompt] = useState("");
   const [preview, setPreview] = useState<ReturnType<typeof interpretRoute> | null>(null);
   return <details className="stage-disclosure"><summary><Sparkles size={17}/> Describe your route <ChevronDown size={16}/></summary><div className="field-stack">
@@ -30,23 +20,6 @@ export function LanguagePlanner({ plan, apply }: { plan: Plan; apply: (plan: Pla
       {preview.changes.length > 0 && <button type="button" className="button primary" onClick={() => { apply(preview.plan, !!preview.plan.workout); setPreview(null); }}>Use these preferences <ArrowRight size={16}/></button>}
     </div>}
   </div></details>;
-}
-
-export function QuickBuilder({ plan, update, units, submit, busy, ...fields }: FieldsProps & { submit: () => void; busy: boolean }) {
-  const [duration, setDuration] = useState(false);
-  const speed = activities[plan.activity].kmh;
-  const value = duration ? Math.round(plan.km / speed * 60) : Math.round(inUnits(plan.km, units) * 100) / 100;
-  return <section className="stacked-page stage-panel"><div><h1>Quick Generate</h1><p className="muted intro">Pick an activity, start, and distance. Wayform uses your saved defaults for the rest.</p></div>
-    <ActivityChoices selected={plan.activity} onChange={fields.onActivity ?? (activity => update(changeActivity(plan, activity)))} compact/>
-    <details className="stage-disclosure"><summary><MapPin size={16}/><span>{plan.start.label}</span><ChevronDown size={16}/></summary><PlanFields step={1} {...fields} plan={plan} update={update} units={units}/></details>
-    <div className="quick-parameters"><div className="tab-switch"><button type="button" aria-pressed={!duration} onClick={() => setDuration(false)}>Distance</button><button type="button" aria-pressed={duration} onClick={() => setDuration(true)}>Duration</button></div>
-      <label className="field"><span>{duration ? "Estimated minutes" : `Distance (${units})`}</span><input type="number" min="0.1" step="any" value={value || ""} onChange={event => {
-        const amount = Number(event.target.value);
-        update({ km: duration ? amount * speed / 60 : inKm(amount, units), minKm: undefined, maxKm: undefined });
-      }}/></label>
-    </div>
-    <button type="button" className="button primary" onClick={submit} disabled={busy || !value}><RouteIcon size={17}/> Generate routes</button>
-  </section>;
 }
 
 const displayLevel = { none: "No preference", preferred: "Preferred", required: "Required" };
@@ -108,18 +81,4 @@ export function WorkoutBuilder({ plan, update, units }: Pick<FieldsProps, "plan"
     </div>
     {(!workout.parts.some(part => part.unit === "min") || workout.kmh) && <p className="muted">Components cover {formatDistance(workoutMeters(workout), units)}. The route can contain additional distance outside the workout.</p>}
   </div>;
-}
-
-export function AdvancedBuilder({ submit, busy, withWorkout, ...fields }: FieldsProps & { submit: () => void; busy: boolean; withWorkout: boolean }) {
-  const sections = [
-    [0, "Activity"], [1, "Starting location"], [2, "Distance and duration"], [3, "Shape, waypoints and avoid areas"],
-    [4, "Surface and surroundings"], [5, "Elevation and gradient"], [6, "Route priorities"],
-  ] as const;
-  return <section className="stacked-page stage-panel">
-    <div><h1>Advanced Builder</h1><p className="muted intro">Choose exact constraints and place waypoints on the map.</p></div>
-    {withWorkout && <details key="requested-workout" className="stage-disclosure" open><summary><Timer size={17}/> Workout route builder <ChevronDown size={16}/></summary><WorkoutBuilder {...fields}/></details>}
-    {sections.map(([step, name]) => <details className="stage-disclosure" key={step} open={step === 3 ? true : undefined}><summary>{name}<ChevronDown size={16}/></summary><PlanFields step={step} {...fields}/>{step === 6 && <div className="priority-editor"><PriorityEditor {...fields}/></div>}</details>)}
-    {!withWorkout && <details className="stage-disclosure"><summary><Timer size={17}/> Workout route builder <ChevronDown size={16}/></summary><WorkoutBuilder {...fields}/></details>}
-    <button type="button" className="button primary" disabled={busy} onClick={submit}><RouteIcon size={17}/> {busy ? "Finding routes…" : "Generate routes"}</button>
-  </section>;
 }

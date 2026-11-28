@@ -28,7 +28,7 @@ const shapeSchema = z.enum(["loop", "return", "point", "eight", "flexible"]);
 const distance = finite.min(0.2).max(200);
 const gain = finite.min(0).max(15000);
 
-export const planSchema = z.object({
+const planFields = z.object({
   activity: activitySchema,
   subtype: z.string().max(60),
   start: placeSchema,
@@ -71,11 +71,13 @@ export const planSchema = z.object({
     })).min(1).max(12),
   }).optional(),
   variation: z.number().int().min(0).max(99).optional(),
-}).superRefine((plan, ctx) => {
+});
+
+function checkPlan(plan: Omit<z.infer<typeof planFields>, "start"> & { start: Place | null }, ctx: z.RefinementCtx) {
   const issue = (path: string, message: string) => ctx.addIssue({ code: "custom", path: [path], message });
   if (!(activities[plan.activity].types as readonly string[]).includes(plan.subtype)) issue("subtype", "Choose a subtype for this activity.");
   if (plan.shape === "point" && !plan.end) issue("end", "Choose a finish for a point-to-point route.");
-  if (plan.shape === "point" && plan.end && crowDistance(plan.start.coordinates, plan.end.coordinates) < 30) issue("end", "Choose a finish separate from your start.");
+  if (plan.shape === "point" && plan.end && plan.start && crowDistance(plan.start.coordinates, plan.end.coordinates) < 30) issue("end", "Choose a finish separate from your start.");
   const [minKm, maxKm] = distanceRange(plan);
   if (minKm > maxKm) issue("maxKm", "The effective distance range is inverted. Adjust the minimum, maximum, or tolerance.");
   if (plan.minGain !== undefined && plan.maxGain !== undefined && plan.minGain > plan.maxGain) issue("maxGain", "Maximum gain must be at least the minimum gain.");
@@ -93,12 +95,15 @@ export const planSchema = z.object({
     if (total > maxKm) issue("workout", "The workout components exceed the maximum route distance. Increase the route distance or revise the components.");
   }
   if (plan.shape !== "point" && plan.km > 100) issue("km", "Choose 100 km or less for automatic routes.");
-});
+}
+export const planSchema = planFields.superRefine(checkPlan);
+export const draftPlanSchema = planFields.extend({ start: placeSchema.nullable() }).superRefine(checkPlan);
 
 export type Position = z.infer<typeof positionSchema>;
 export type Place = z.infer<typeof placeSchema>;
 export type Activity = z.infer<typeof activitySchema>;
 export type Plan = z.infer<typeof planSchema>;
+export type DraftPlan = z.infer<typeof draftPlanSchema>;
 export function distanceRange(plan: Pick<Plan, "km" | "minKm" | "maxKm" | "tolerance">): [number, number] {
   return [plan.minKm ?? plan.km * (1 - plan.tolerance / 100), plan.maxKm ?? plan.km * (1 + plan.tolerance / 100)];
 }
@@ -141,14 +146,13 @@ export type Route = {
   categories?: string[];
   memory?: { favorite?: boolean; collection?: string; notes?: string; completed?: boolean; rating?: number; ratedAt?: string };
 };
-export const boulder: Place = { label: "Boulder, Colorado", coordinates: [-105.27055, 40.015] };
-export const defaultPlan: Plan = {
-  activity: "run", subtype: "Easy run", start: boulder, end: null, km: 6, tolerance: 15,
+export const defaultPlan: DraftPlan = {
+  activity: "run", subtype: "Easy run", start: null, end: null, km: 6, tolerance: 15,
   shape: "loop", heading: null, waypoints: [], avoid: [], surface: [], environment: [],
   hill: "Mostly flat", quality: [], strictDistance: false, strictGain: false, strictGrade: false,
 };
 
-export function changeActivity(plan: Plan, activity: Activity): Plan {
+export function changeActivity<T extends DraftPlan>(plan: T, activity: Activity): T {
   const info = activities[activity];
   return { ...plan, activity, subtype: info.types[0], km: info.distance, minKm: undefined, maxKm: undefined, workout: undefined };
 }

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { crowDistance, defaultPlan, destination, planSchema, type Plan, type Point, type Route } from "../lib/model";
+import { crowDistance, destination, planSchema, type Plan, type Point, type Route } from "../lib/model";
+import { defaultPlan } from "./fixtures";
 import { analyze, crossesAvoidArea, generateRoutes, makeAttempts, maxGrade, overlap, parseFeatures, visitGrid } from "../lib/routing";
 import { exportGpx } from "../lib/gpx";
 import { MemoryCache, readBody, rollingBudget, ServiceError } from "../lib/server";

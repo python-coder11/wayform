@@ -1,5 +1,5 @@
 /* The offline cache stores the public app shell. Route data stays in this device's local storage. */
-const cacheName = "wayform-shell-v2";
+const cacheName = "wayform-shell-v3";
 const isStatic = url => url.origin === self.location.origin && url.pathname.startsWith("/_next/static/");
 const isAsset = url => isStatic(url) || ["/wayform-192.png", "/wayform-512.png", "/manifest.webmanifest"].includes(url.pathname);
 

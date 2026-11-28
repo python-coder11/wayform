@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { crowDistance, defaultPlan, distanceRange, planSchema, type Plan, type Point, type Route } from "../lib/model";
+import { crowDistance, distanceRange, planSchema, type Plan, type Point, type Route } from "../lib/model";
+import { defaultPlan } from "./fixtures";
 import { analyze, generateRoutes, makeAttempts, parseFeatures } from "../lib/routing";
 import { allocateWorkout, coverage, materialGroups, workoutMeters } from "../lib/route-intelligence";
 import { interpretRoute } from "../lib/route-language";
