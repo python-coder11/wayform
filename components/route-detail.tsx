@@ -1,0 +1,108 @@
+"use client";
+
+import { useMemo } from "react";
+import { Area, AreaChart, CartesianGrid, Tooltip, XAxis, YAxis, ResponsiveContainer } from "recharts";
+import { ArrowDownRight, ArrowLeftRight, ArrowUpRight, Bookmark, Check, Clock3, Copy, Download, Flag, Info, MapPin, Pencil, Route as RouteIcon, Share2, SlidersHorizontal } from "lucide-react";
+import { activities, elevationSamples, formatDistance, formatHeight, formatTime, inUnits, shapes, type Point, type Route, type Units } from "@/lib/model";
+import { activityIcons } from "./icons";
+
+export function RouteStats({ route, units }: { route: Route; units: Units }) {
+  const stats = [
+    ["Distance", formatDistance(route.meters, units), RouteIcon],
+    ["Est. time", formatTime(route.seconds), Clock3],
+    ["Elevation gain", formatHeight(route.ascent, units), ArrowUpRight],
+    ["Elevation loss", formatHeight(route.descent, units), ArrowDownRight],
+  ] as const;
+  return <dl className="route-stats">{stats.map(([label, value, Icon]) => <div key={label}><dt><Icon size={15}/>{label}</dt><dd>{value}</dd></div>)}</dl>;
+}
+
+function ElevationChart({ route, units, onHover }: { route: Route; units: Units; onHover: (point: Point | null) => void }) {
+  const data = useMemo(() => {
+    let offset = 0;
+    return route.geometry.flatMap(segment => {
+      const samples = elevationSamples([segment]);
+      const stride = Math.max(1, Math.ceil(samples.length / 450));
+      const values = samples.flatMap((sample, index) => index % stride === 0 || index === samples.length - 1 ? [{
+        distance: inUnits((sample.meters + offset) / 1000, units),
+        elevation: sample.elevation === null ? null : units === "mi" ? sample.elevation * 3.28084 : sample.elevation,
+        point: sample.point,
+      }] : []);
+      offset += samples.at(-1)?.meters ?? 0;
+      // Maintain gaps between separate tracks, including when distance coordinates coincide.
+      return [...values, { distance: inUnits(offset / 1000, units), elevation: null, point: null }];
+    });
+  }, [route.geometry, units]);
+
+  if (!data.some(sample => sample.elevation !== null)) return <p className="muted">Elevation samples are unavailable for this route.</p>;
+  const unit = units === "mi" ? "ft" : "m";
+  return <div className="chart" aria-label="Elevation profile by distance">
+    <ResponsiveContainer width="100%" height={168} initialDimension={{ width: 420, height: 168 }}>
+      <AreaChart data={data} margin={{ top: 10, right: 12, left: -12, bottom: 6 }} onMouseLeave={() => onHover(null)}
+        onMouseMove={state => {
+          const index = state.activeTooltipIndex;
+          if (index !== undefined) onHover(data[Number(index)]?.point ?? null);
+        }}>
+        <CartesianGrid stroke="var(--line)" strokeDasharray="3 4" vertical={false}/>
+        <XAxis type="number" dataKey="distance" domain={[0, "dataMax"]} tickFormatter={value => `${Number(value).toFixed(1)} ${units}`} tick={{ fontSize: 10, fill: "var(--soft)" }} axisLine={false} tickLine={false} minTickGap={30}/>
+        <YAxis domain={["auto", "auto"]} tickFormatter={value => Math.round(value).toString()} tick={{ fontSize: 10, fill: "var(--soft)" }} axisLine={false} tickLine={false} width={48}/>
+        <Tooltip labelFormatter={value => `${Number(value).toFixed(1)} ${units}`} formatter={value => typeof value === "number" ? [`${Math.round(value)} ${unit}`, "Elevation"] : ["Unknown", "Elevation"]}/>
+        <Area type="linear" dataKey="elevation" stroke="var(--map-route)" strokeWidth={2} fill="var(--map-fill)" isAnimationActive={false}/>
+      </AreaChart>
+    </ResponsiveContainer>
+  </div>;
+}
+
+export function RouteListItem({ route, units, onClick }: { route: Route; units: Units; onClick: () => void }) {
+  const Icon = route.source === "gpx" ? RouteIcon : activityIcons[route.plan.activity];
+  return <button type="button" className="route-list-item" onClick={onClick}>
+    <span className="route-list-icon"><Icon size={19}/></span>
+    <span><strong>{route.name}</strong><small>{formatDistance(route.meters, units)} · {route.source === "gpx" ? "GPX track" : activities[route.plan.activity].label}</small></span>
+    <ArrowUpRight size={17} className="route-list-arrow"/>
+  </button>;
+}
+
+function SurfaceBreakdown({ route, units }: { route: Route; units: Units }) {
+  if (!route.surfaces.length) return <p className="muted">Surface information is unavailable for this route.</p>;
+  const totals = new Map<string, number>();
+  for (const entry of route.surfaces) totals.set(entry.name, (totals.get(entry.name) ?? 0) + entry.meters);
+  const found = [...totals.values()].reduce((sum, value) => sum + value, 0);
+  if (route.meters - found > 1) totals.set("Unknown", (totals.get("Unknown") ?? 0) + route.meters - found);
+  const sorted = [...totals].sort((a, b) => b[1] - a[1]);
+  const palette = ["#426c52", "#74916d", "#a4b082", "#b49a6f", "#c6b799", "#819b99"];
+  return <><div className="surface-bar" aria-hidden="true">{sorted.map(([label, length], index) => <div key={label} style={{ flex: length, background: label === "Unknown" ? "var(--line)" : palette[index % palette.length] }}/>)}</div>
+    <ul className="surface-legend">{sorted.map(([label, length], index) => <li key={label}><span style={{ background: label === "Unknown" ? "var(--line)" : palette[index % palette.length] }}/>{label}<strong>{formatDistance(length, units)}</strong></li>)}</ul></>;
+}
+
+type DetailActions = {
+  save: () => void; rename: () => void; duplicate: () => void; edit: () => void;
+  exportFile: () => void; share: () => void; reverse: () => void;
+};
+
+export function RouteDetail({ route, units, saved, onHover, actions }: {
+  route: Route; units: Units; saved: boolean; onHover: (point: Point | null) => void; actions: DetailActions;
+}) {
+  return <div className="route-detail">
+    <div className="eyebrow">{route.source === "gpx" ? "Imported GPX" : route.recommendation || "Route details"}</div>
+    <div className="route-title"><h1>{route.name}</h1>{route.score !== null && <span className="score" aria-label={`${route.score}% match`}><strong>{route.score}%</strong><small>match</small></span>}</div>
+    <p className="muted detail-sub">{route.shape === "import" ? "Track" : `${activities[route.plan.activity].label} · ${shapes[route.shape]}`}</p>
+    <RouteStats route={route} units={units}/>
+    <div className="detail-actions">
+      <button type="button" className="button primary" onClick={actions.save} disabled={saved}>{saved ? <Check size={16}/> : <Bookmark size={16}/>} {saved ? "Saved" : "Save route"}</button>
+      <button type="button" className="button secondary" onClick={actions.edit}><SlidersHorizontal size={16}/> Edit route</button>
+      <button type="button" className="button secondary" onClick={actions.exportFile}><Download size={16}/> Export GPX</button>
+      <button type="button" className="button secondary" onClick={actions.share}><Share2 size={16}/> Share</button>
+    </div>
+    <div className="route-ends">
+      <div><MapPin size={17}/><span><small>Start</small>{route.plan.start.label}</span></div>
+      <div><Flag size={17}/><span><small>Finish</small>{route.shape === "point" || route.shape === "import" ? route.plan.end?.label || route.plan.start.label : route.plan.start.label}</span></div>
+    </div>
+    <section className="detail-section"><h2>Elevation profile</h2><ElevationChart route={route} units={units} onHover={onHover}/></section>
+    <section className="detail-section"><h2>Surface breakdown</h2><SurfaceBreakdown route={route} units={units}/></section>
+    {route.factors.length > 0 && <section className="detail-section"><h2>Why this route</h2><p className="muted">Data confidence is {route.confidence}. The match weights the measured factors below.</p><ul className="factor-list">{route.factors.map(factor => <li key={factor.label}><div><strong>{factor.label}</strong><small>{factor.detail}</small></div><span>{factor.score}%</span></li>)}</ul></section>}
+    <section className="detail-section"><h2>Conditions and data</h2><div className="notice"><Info size={18}/><div>Check local conditions, closures, and public access before setting out. Routing data can be out of date.</div></div>
+      {route.transportEstimate && <p className="muted">Time estimate uses {route.transportEstimate}. It excludes stops.</p>}
+      {route.limitations.length > 0 && <ul className="limitations">{route.limitations.map((limit, index) => <li key={index}>{limit}</li>)}</ul>}
+    </section>
+    <div className="button-row wrap"><button type="button" className="button secondary" onClick={actions.rename}><Pencil size={15}/> Rename</button><button type="button" className="button secondary" onClick={actions.duplicate}><Copy size={15}/> Duplicate</button>{route.shape === "point" && route.source !== "gpx" && <button type="button" className="button secondary" onClick={actions.reverse}><ArrowLeftRight size={15}/> Reverse directions</button>}</div>
+  </div>;
+}
