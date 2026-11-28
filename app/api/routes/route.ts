@@ -34,7 +34,7 @@ export async function POST(request: Request) {
         if (!allowMinute(attempts.length) || !allowDay(attempts.length)) {
           throw new ServiceError("Wayform reached its shared routing limit. Try again later.", 429);
         }
-        work = generateRoutes(plan, attempts, key);
+        work = generateRoutes(plan, attempts, key, count => allowMinute(count) && allowDay(count));
         pending.set(hash, work);
       }
       try {
@@ -44,7 +44,14 @@ export async function POST(request: Request) {
         pending.delete(hash);
       }
     }
-    return Response.json({ routes }, { headers: { "Cache-Control": "no-store" } });
+    const suggestions = [
+      ...(plan.workout ? ["Try a longer route or shorten the workout geography to match your existing plan."] : []),
+      ...(plan.waypoints.length ? ["Check that each required waypoint is on a routable path for this activity."] : []),
+      ...(plan.avoid.length ? ["Check whether an avoid area blocks the only usable corridor."] : []),
+      ...(Object.values(plan.priorities ?? {}).some(value => value === "required" || (typeof value === "object" && value.level === "required")) ? ["Review required limits. If a limit is flexible, change it to Preferred and retry."] : []),
+      "Try a different start, route shape, or distance range.",
+    ];
+    return Response.json({ routes, ...(routes.length ? {} : { suggestions }) }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     return errorResponse(error);
   }

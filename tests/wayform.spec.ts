@@ -96,7 +96,7 @@ test("results UI compares, saves and reopens an alternative for real recalculati
   await expect(page.getByRole("heading", { name: "Choose your route." })).toBeVisible();
   await page.getByRole("button", { name: /Alternative 2/ }).click();
   await expect(page.getByRole("heading", { name: "Fixture route 2" })).toBeVisible();
-  await expect(page.getByText("Surface coverage is incomplete.")).toBeVisible();
+  await expect(page.getByRole("listitem").filter({ hasText: "Surface coverage is incomplete." })).toBeVisible();
   await page.getByRole("button", { name: "Save route", exact: true }).click();
   await expect(page.getByRole("button", { name: "Saved", exact: true })).toBeDisabled();
   await page.getByRole("button", { name: "Edit route", exact: true }).click();

@@ -6,11 +6,16 @@ import type { FeatureCollection, Geometry as GeoGeometry } from "geojson";
 import { Crosshair, Layers3, Maximize, Minimize, Minus, Plus } from "lucide-react";
 import { crowDistance, destination, elevationSamples, KM_PER_MILE, type Place, type Point, type Position, type Route, type Units } from "@/lib/model";
 import type { MapStyle } from "@/lib/storage";
+import { mapModes, routeColors, routeSpans, type RouteMode } from "@/lib/map-visuals";
+import type { ExploreFeature } from "@/lib/explore";
+import { mappedFeatures } from "@/lib/tile-explore";
 
-const styles: Record<MapStyle, string> = {
+const styles: Partial<Record<MapStyle, string>> & { outdoors: string } = {
   outdoors: "https://tiles.openfreemap.org/styles/liberty",
   minimal: "https://tiles.openfreemap.org/styles/positron",
   night: "https://tiles.openfreemap.org/styles/dark",
+  ...(process.env.NEXT_PUBLIC_TOPO_STYLE_URL ? { topographic: process.env.NEXT_PUBLIC_TOPO_STYLE_URL } : {}),
+  ...(process.env.NEXT_PUBLIC_SATELLITE_STYLE_URL ? { satellite: process.env.NEXT_PUBLIC_SATELLITE_STYLE_URL } : {}),
 };
 export type MapProps = {
   center: Place;
@@ -28,13 +33,38 @@ export type MapProps = {
   onPick: ((point: Position) => void) | null;
   pickLabel: string;
   focus: number;
+  features?: ExploreFeature[];
+  selectedFeature?: string | null;
+  onFeature?: (id: string) => void;
+  onMapCenter?: (point: Position, fallback: ExploreFeature[]) => void;
 };
+
+const terrainURL = process.env.NEXT_PUBLIC_TERRAIN_TILEJSON;
+const baseLayers = ["Trails", "Parks", "Cycling"] as const;
+type BaseLayer = typeof baseLayers[number];
+
+function addedLayers(map: MapInstance) {
+  const layers = map.getStyle().layers;
+  const vector = Object.entries(map.getStyle().sources).filter(([, source]) => source.type === "vector");
+  const add = (name: BaseLayer, sourceLayer: "park" | "transportation") => {
+    const layer = layers.find(item => "source-layer" in item && item["source-layer"] === sourceLayer);
+    const source = layer && "source" in layer ? layer.source : undefined;
+    if (typeof source !== "string" || !vector.some(([id]) => id === source)) return;
+    const id = `highlight-${name}`;
+    if (name === "Parks") map.addLayer({ id, type: "fill", source, "source-layer": "park", layout: { visibility: "none" }, paint: { "fill-color": "#498654", "fill-opacity": 0.28 } }, "avoid-fill");
+    else map.addLayer({ id, type: "line", source, "source-layer": "transportation", layout: { visibility: "none" },
+      filter: name === "Cycling" ? ["==", ["get", "subclass"], "cycleway"] : ["all", ["==", ["get", "class"], "path"], ["!=", ["get", "subclass"], "cycleway"]],
+      paint: { "line-color": name === "Cycling" ? "#256fad" : "#887033", "line-width": 2.5, "line-opacity": 0.8 },
+    }, "avoid-fill");
+  };
+  add("Parks", "park"); add("Trails", "transportation"); add("Cycling", "transportation");
+}
 
 const empty: FeatureCollection = { type: "FeatureCollection", features: [] };
 
 function overlays(map: MapInstance) {
   if (map.getSource("routes")) return;
-  for (const id of ["zones", "routes", "markers", "distances", "highlight"]) {
+  for (const id of ["zones", "routes", "route-visuals", "markers", "distances", "highlight", "features"]) {
     map.addSource(id, { type: "geojson", data: empty });
   }
   map.addLayer({ id: "avoid-fill", type: "fill", source: "zones", paint: { "fill-color": "#c26e51", "fill-opacity": 0.22 } });
@@ -42,7 +72,14 @@ function overlays(map: MapInstance) {
   map.addLayer({ id: "route-outline", type: "line", source: "routes", layout: { "line-cap": "round", "line-join": "round" },
     paint: { "line-width": ["case", ["get", "active"], 10, 7], "line-color": ["case", ["get", "active"], "#f9fbed", "#ffffff"], "line-opacity": 0.95 } });
   map.addLayer({ id: "route-lines", type: "line", source: "routes", layout: { "line-cap": "round", "line-join": "round" },
-    paint: { "line-width": ["case", ["get", "active"], 6, 4], "line-color": ["case", ["get", "active"], "#285d43", "#748f7e"], "line-opacity": 0.98 } });
+    paint: { "line-width": ["case", ["get", "active"], 6, 4], "line-color": ["get", "color"], "line-opacity": ["case", ["get", "active"], 1, 0.74] } });
+  map.addLayer({ id: "route-visuals-line", type: "line", source: "route-visuals", layout: { "line-cap": "round", "line-join": "round" },
+    paint: { "line-width": ["interpolate", ["linear"], ["zoom"], 8, 4, 15, 7], "line-color": ["get", "color"], "line-opacity": 0.98 } });
+  map.addLayer({ id: "explore-dots", type: "circle", source: "features", paint: {
+    "circle-radius": ["case", ["get", "selected"], 10, 6],
+    "circle-color": ["match", ["get", "kind"], "Park", "#477951", "Cycling", "#386997", "Drinking water", "#29818b", "Viewpoint", "#996134", "#686394"],
+    "circle-stroke-color": "#fbfff6", "circle-stroke-width": 2,
+  } });
   map.addLayer({ id: "route-hit", type: "line", source: "routes", paint: { "line-width": 18, "line-opacity": 0 } });
   map.addLayer({ id: "distance-markers", type: "circle", source: "distances", paint: {
     "circle-radius": 10, "circle-color": "#f7faf2", "circle-stroke-width": 1.5, "circle-stroke-color": "#2e5d44",
@@ -70,19 +107,28 @@ function marker(coordinates: Point, properties: Record<string, string> = {}): Fe
   return { type: "Feature", geometry: { type: "Point", coordinates }, properties };
 }
 
-function update(map: MapInstance, props: MapProps) {
+function update(map: MapInstance, props: MapProps, mode: RouteMode) {
   const active = props.routes.find(route => route.id === props.active);
   const sorted = [...props.routes].sort((a, b) => Number(a.id === props.active) - Number(b.id === props.active));
   setData(map, "routes", sorted.map(route => ({
-    type: "Feature", properties: { id: route.id, active: route.id === props.active },
+    type: "Feature", properties: { id: route.id, active: route.id === props.active, color: route.id === props.active && mode === "surface" ? "#748185" : routeColors[props.routes.indexOf(route) % routeColors.length] },
     geometry: { type: "MultiLineString", coordinates: route.geometry },
+  })));
+  const spans = active ? routeSpans(active, mode) : [];
+  setData(map, "route-visuals", spans.filter(span => span.geometry.length >= 2).map(span => ({
+    type: "Feature", properties: { color: span.color, label: span.label },
+    geometry: { type: "LineString", coordinates: span.geometry },
+  })));
+  setData(map, "features", (props.features ?? []).map(feature => ({
+    type: "Feature", properties: { id: feature.id, kind: feature.kind, selected: feature.id === props.selectedFeature },
+    geometry: { type: "Point", coordinates: feature.place.coordinates },
   })));
   const start = active?.geometry[0]?.[0] ?? props.center.coordinates;
   const finish = active?.geometry.at(-1)?.at(-1) ?? props.finish?.coordinates;
   setData(map, "markers", [
     marker(start, { kind: "start" }),
     ...(finish && crowDistance(start, finish) > 25 ? [marker(finish, { kind: "finish" })] : []),
-    ...props.waypoints.map(point => marker(point.coordinates, { kind: "waypoint" })),
+    ...props.waypoints.map(point => marker(point.coordinates, { kind: "waypoint", label: point.label })),
   ]);
   setData(map, "zones", props.avoid.map(({ place, radius }) => {
     const ring = Array.from({ length: 32 }, (_, index) => destination(place.coordinates, radius, -index * 11.25));
@@ -115,6 +161,19 @@ export default function RouteMap(props: MapProps) {
   const [full, setFull] = useState(false);
   const [layers, setLayers] = useState(false);
   const [retry, setRetry] = useState(0);
+  const [activeLayers, setActiveLayers] = useState<BaseLayer[]>([]);
+  const [availableLayers, setAvailableLayers] = useState<BaseLayer[]>([]);
+  const [terrain, setTerrain] = useState(false);
+  const layerRef = useRef(activeLayers);
+  layerRef.current = activeLayers;
+  const [requestedMode, setMode] = useState<RouteMode>("standard");
+  const active = props.routes.find(route => route.id === props.active);
+  const modes: RouteMode[] = active ? ["standard", ...(active.geometry.some(segment => segment.some(point => point[2] !== undefined)) ? ["gradient" as const] : []),
+    ...(active.surfaceSections?.length ? ["surface" as const] : []), ...(active.workoutSections?.length ? ["workout" as const] : []), "direction", "repeat"] : ["standard"];
+  const mode = modes.includes(requestedMode) ? requestedMode : "standard";
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
+  const legend = active && mode !== "standard" ? [...new Map(routeSpans(active, mode).map(span => [span.label, span.color])).entries()] : [];
   latest.current = props;
 
   useEffect(() => {
@@ -124,7 +183,7 @@ export default function RouteMap(props: MapProps) {
     let failed = false;
     try {
       map = new maplibregl.Map({
-        container: node.current, style: styles[latest.current.style], center: latest.current.center.coordinates,
+        container: node.current, style: styles[latest.current.style] ?? styles.outdoors, center: latest.current.center.coordinates,
         zoom: 12.1, minZoom: 2, maxZoom: 19, attributionControl: false, maxPitch: 0, dragRotate: false,
         touchPitch: false, canvasContextAttributes: { antialias: true },
       });
@@ -142,7 +201,12 @@ export default function RouteMap(props: MapProps) {
     map.on("style.load", () => {
       loaded = true;
       overlays(map);
-      update(map, latest.current);
+      addedLayers(map);
+      const available = baseLayers.filter(name => map.getLayer(`highlight-${name}`));
+      setAvailableLayers(available);
+      setTerrain(false);
+      for (const value of available) map.setLayoutProperty(`highlight-${value}`, "visibility", layerRef.current.includes(value) ? "visible" : "none");
+      update(map, latest.current, modeRef.current);
       setStatus("ready");
     });
     map.on("error", () => {
@@ -151,12 +215,39 @@ export default function RouteMap(props: MapProps) {
         setStatus("error");
       }
     });
+    let reported = "";
+    const reportCenter = () => {
+      const center = map.getCenter().wrap();
+      const callback = latest.current.onMapCenter;
+      if (!callback || !map.areTilesLoaded()) return;
+      const key = `${center.lng.toFixed(5)}:${center.lat.toFixed(5)}:${map.getZoom().toFixed(2)}:${currentStyle.current}`;
+      if (key === reported) return;
+      reported = key;
+      callback([center.lng, center.lat], mappedFeatures(map, [center.lng, center.lat]));
+    };
+    map.on("moveend", () => {
+      const center = map.getCenter().wrap();
+      latest.current.onMapCenter?.([center.lng, center.lat], []);
+      reported = "";
+      reportCenter();
+    });
+    map.on("idle", reportCenter);
     map.on("click", event => {
       if (latest.current.onPick) {
         latest.current.onPick([event.lngLat.wrap().lng, event.lngLat.lat]);
         return;
       }
       if (!map.getLayer("route-hit")) return;
+      const feature = map.queryRenderedFeatures(event.point, { layers: ["explore-dots"] })[0];
+      if (latest.current.onFeature && typeof feature?.properties?.id === "string") {
+        latest.current.onFeature(feature.properties.id);
+        return;
+      }
+      const waypoint = map.queryRenderedFeatures(event.point, { layers: ["place-core"] })[0];
+      if (typeof waypoint?.properties?.label === "string") {
+        new maplibregl.Popup({ closeButton: true }).setLngLat(event.lngLat).setText(waypoint.properties.label).addTo(map);
+        return;
+      }
       const hits = map.queryRenderedFeatures(event.point, { layers: ["route-hit"] });
       const hit = hits.find(feature => feature.properties?.id !== latest.current.active) ?? hits[0];
       if (typeof hit?.properties?.id === "string") latest.current.onRoute(hit.properties.id);
@@ -176,16 +267,17 @@ export default function RouteMap(props: MapProps) {
     const map = instance.current;
     if (map && currentStyle.current !== props.style) {
       currentStyle.current = props.style;
-      map.setStyle(styles[props.style], { diff: false });
+      map.setTerrain(null); map.setMaxPitch(0);
+      map.setStyle(styles[props.style] ?? styles.outdoors, { diff: false });
     }
   }, [props.style]);
 
   useEffect(() => {
     const map = instance.current;
     if (!map) return;
-    if (map.getSource("routes")) update(map, latest.current);
+    if (map.getSource("routes")) update(map, latest.current, modeRef.current);
     map.getCanvas().style.cursor = latest.current.onPick ? "crosshair" : "";
-  }, [props.routes, props.active, props.center, props.finish, props.waypoints, props.avoid, props.units, props.pickLabel]);
+  }, [props.routes, props.active, props.center, props.finish, props.waypoints, props.avoid, props.units, props.pickLabel, props.features, props.selectedFeature, mode]);
 
   useEffect(() => {
     const map = instance.current;
@@ -209,6 +301,24 @@ export default function RouteMap(props: MapProps) {
   }, [routes, center, focus, retry]);
 
   useEffect(() => {
+    const map = instance.current;
+    if (!map) return;
+    for (const value of availableLayers) if (map.getLayer(`highlight-${value}`)) map.setLayoutProperty(`highlight-${value}`, "visibility", activeLayers.includes(value) ? "visible" : "none");
+  }, [availableLayers, activeLayers]);
+
+  function toggleTerrain() {
+    const map = instance.current;
+    if (!map || !terrainURL || !map.isStyleLoaded()) return;
+    if (terrain) {
+      map.setTerrain(null); map.setMaxPitch(0); map.easeTo({ pitch: 0, duration: 450 });
+    } else {
+      if (!map.getSource("wayform-dem")) map.addSource("wayform-dem", { type: "raster-dem", url: terrainURL, tileSize: 256 });
+      map.setMaxPitch(60); map.setTerrain({ source: "wayform-dem", exaggeration: 1 }); map.easeTo({ pitch: 48, duration: 500 });
+    }
+    setTerrain(!terrain);
+  }
+
+  useEffect(() => {
     scaleControl.current?.setUnit(units === "mi" ? "imperial" : "metric");
   }, [units]);
 
@@ -228,6 +338,12 @@ export default function RouteMap(props: MapProps) {
     </div>}
     {layers && <div className="map-style-menu" aria-label="Available map styles">
       {Object.keys(styles).map(value => <button type="button" key={value} className={props.style === value ? "selected" : ""} onClick={() => { props.onStyle(value as MapStyle); setLayers(false); }}>{value}</button>)}
+      {availableLayers.length > 0 && <div className="layer-menu-divider">{availableLayers.map(value => <button key={value} type="button" aria-pressed={activeLayers.includes(value)} className={activeLayers.includes(value) ? "selected" : ""} onClick={() => setActiveLayers(current => current.includes(value) ? current.filter(layer => layer !== value) : [...current, value])}>{value}</button>)}</div>}
+      {terrainURL && <button type="button" aria-pressed={terrain} className={terrain ? "selected" : ""} onClick={toggleTerrain}>Terrain</button>}
+    </div>}
+    {modes.length > 1 && status === "ready" && <div className="map-route-mode">
+      <label><span className="sr-only">Route visualization</span><select value={mode} onChange={event => setMode(event.target.value as RouteMode)}>{modes.map(value => <option key={value} value={value}>{mapModes[value]}</option>)}</select></label>
+      {legend.length ? <ul aria-label="Route legend">{legend.map(([label, color]) => <li key={label}><i style={{ background: color }}/>{label}</li>)}</ul> : mode === "repeat" && <span>No repeated mapped edges</span>}
     </div>}
     {props.onPick && <div className="map-pick" role="status">{props.pickLabel} · click or tap the map</div>}
     {status === "loading" && <div className="map-feedback"><span className="spinner"/> Loading map…</div>}

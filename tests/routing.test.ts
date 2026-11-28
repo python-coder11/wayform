@@ -93,7 +93,7 @@ test("sorts and deduplicates distinct route alternatives through the provider ad
   assert.equal(results.length, 2);
   assert.equal(results[0].recommendation, "Best overall match");
   assert.deepEqual(results[0].geometry[0], loop);
-  assert.ok(results[0].factors.some(factor => factor.label === "Surface fit" && factor.score === 100));
+  assert.ok(results[0].factors.some(factor => factor.label === "Surface fit" && factor.score === 85));
 });
 
 test("provider failure is surfaced and does not result in fabricated candidates", async t => {

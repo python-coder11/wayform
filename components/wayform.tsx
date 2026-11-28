@@ -8,11 +8,19 @@ import {
 } from "lucide-react";
 import { activities, boulder, changeActivity, defaultPlan, formatDistance, formatHeight, formatTime, planSchema, templates, type Activity, type Place, type Plan, type Point, type Position, type Route } from "@/lib/model";
 import { downloadRoute, GPX_MAX_BYTES, importGpx, routeFile } from "@/lib/gpx";
-import { defaults, loadData, rememberPlace, STORAGE_KEY, type LocalData } from "@/lib/storage";
+import { defaults, learnedDefaults, loadData, rememberPlace, STORAGE_KEY, type LocalData } from "@/lib/storage";
 import { activityIcons, BrandMark, templateIcons } from "./icons";
 import PlaceSearch from "./place-search";
 import { ActivityChoices, PlanFields, Wizard, type PickKind } from "./wizard";
 import { RouteDetail, RouteListItem } from "./route-detail";
+import { AdvancedBuilder, LanguagePlanner, ModePicker, QuickBuilder, type PlanningMode } from "./stage-planner";
+import { Refinements, RouteComparison, RouteMemory } from "./stage-results";
+import { Conditions, ExploreFeatures } from "./stage-context";
+import { DevicePanel } from "./device-panel";
+import { InstallPanel } from "./offline-app";
+import { refine, refinementCandidates, routePins, type Refinement } from "@/lib/refinements";
+import { routeColors } from "@/lib/map-visuals";
+import type { ExploreFeature } from "@/lib/explore";
 
 const RouteMap = dynamic(() => import("./map"), { ssr: false, loading: () => <div className="map-frame map-placeholder"><span className="spinner"/> Loading map…</div> });
 const noRoutes: Route[] = [];
@@ -25,6 +33,7 @@ const nav = [
   { id: "library", label: "Library", icon: Bookmark },
   { id: "profile", label: "Profile", icon: UserRound },
 ] as const;
+type RouteSnapshot = { routes: Route[]; active: Route; plan: Plan };
 type Destination = typeof nav[number]["id"] | "results" | "detail";
 const pickLabels: Record<PickKind, string> = { start: "Choose a start", end: "Choose a finish", waypoint: "Add a waypoint", avoid: "Mark an area to avoid" };
 
@@ -55,6 +64,17 @@ export default function Wayform() {
   const [plan, setPlan] = useState<Plan>(defaultPlan);
   const [center, setCenter] = useState<Place>(boulder);
   const [step, setStep] = useState(0);
+  const [mode, setMode] = useState<PlanningMode>("personal");
+  const [withWorkout, setWithWorkout] = useState(false);
+  const [undoStack, setUndoStack] = useState<RouteSnapshot[]>([]);
+  const [redoStack, setRedoStack] = useState<RouteSnapshot[]>([]);
+  const [mapCenterPoint, setMapCenterPoint] = useState<Position>(boulder.coordinates);
+  const [featureList, setFeatureList] = useState<ExploreFeature[]>([]);
+  const [tileFeatures, setTileFeatures] = useState<ExploreFeature[]>([]);
+  const [feature, setFeature] = useState<ExploreFeature | null>(null);
+  const [onlyFavorites, setOnlyFavorites] = useState(false);
+  const [collection, setCollection] = useState("");
+  const [presetName, setPresetName] = useState("");
   const [focus, setFocus] = useState(0);
   const [edit, setEdit] = useState(false);
   const [pick, setPick] = useState<PickKind | null>(null);
@@ -85,7 +105,7 @@ export default function Wayform() {
 
   useEffect(() => {
     const stored = loadData();
-    setData(stored); setPlan(stored.preferred); setPreferred(stored.preferred); setCenter(stored.preferred.start);
+    setData(stored); setPlan(stored.preferred); setPreferred(stored.preferred); setCenter(stored.preferred.start); setMapCenterPoint(stored.preferred.start.coordinates);
     setView(hashDestination());
     setHydrated(true);
     const change = () => {
@@ -148,24 +168,24 @@ export default function Wayform() {
     cancel();
     locationRequest.current++;
     if (destination === "create" && view !== "create") {
-      setPlan({ ...plan, start: center }); setStep(0); setEdit(false);
+      setPlan({ ...(data.activityPlans[data.preferred.activity] ?? data.preferred), start: center }); setStep(0); setEdit(false); setMode("personal"); setWithWorkout(false);
     }
     go(destination);
   }
   function startCreate(activity?: Activity, template?: typeof templates[number]) {
-    const initial = { ...data.preferred, start: center };
+    const initial = { ...(data.activityPlans[activity ?? data.preferred.activity] ?? data.preferred), start: center };
     let next = activity && activity !== initial.activity ? changeActivity(initial, activity) : initial;
     if (template) {
       const { activity: kind, subtype, km, hill, environment, shape, surface, quality } = template;
       next = { ...changeActivity(initial, kind), subtype, km, end: null, waypoints: [], avoid: [], heading: null,
         shape: shape ?? "loop", hill: hill ?? "Mostly flat", surface: surface ?? [], environment: environment ?? [], quality: quality ?? [],
-        strictDistance: false, strictGain: false, strictGrade: false, minGain: undefined, maxGain: undefined, maxGrade: undefined };
+        strictDistance: false, strictGain: false, strictGrade: false, minGain: undefined, maxGain: undefined, maxGrade: undefined, priorities: undefined, workout: undefined };
     }
-    setPlan(next); setEdit(false); setStep(0); go("create");
+    setPlan(next); setEdit(false); setStep(0); setMode("personal"); setWithWorkout(false); go("create");
   }
 
   const usePlace = (place: Place) => {
-    setCenter(place); setFocus(value => value + 1);
+    setCenter(place); setMapCenterPoint(place.coordinates); setFeature(null); setFeatureList([]); setFocus(value => value + 1);
     update({ start: place });
     setData(current => ({ ...current, recentPlaces: rememberPlace(current.recentPlaces, place) }));
   };
@@ -197,6 +217,14 @@ export default function Wayform() {
   const pickPlace = (point: Position) => {
     if (!pick) return;
     const place: Place = { label: `${point[1].toFixed(5)}, ${point[0].toFixed(5)}`, coordinates: point };
+    if ((view === "results" || view === "detail") && active && (pick === "waypoint" || pick === "avoid")) {
+      const old = active.plan;
+      const next = pick === "waypoint" ? { ...old, waypoints: [...old.waypoints, place] } :
+        { ...old, avoid: [...old.avoid, { place, radius: 150 }] };
+      setPick(null);
+      void generate(next, snapshot(active));
+      return;
+    }
     if (pick === "start") usePlace(place);
     if (pick === "end") update({ end: place });
     if (pick === "waypoint" && plan.waypoints.length < 4) update({ waypoints: [...plan.waypoints, place] });
@@ -204,7 +232,29 @@ export default function Wayform() {
     setPick(null);
   };
 
-  async function generate(nextPlan = plan) {
+  const snapshot = (route: Route): RouteSnapshot => ({ routes: results.some(item => item.id === route.id) ? results : [route], active: route, plan: route.plan });
+  const restore = (entry: RouteSnapshot) => {
+    setPlan(entry.plan); setActive(entry.active); setCenter(entry.plan.start); setResults(entry.routes); go("results");
+  };
+  function undoRedo(direction: "undo" | "redo") {
+    if (!active || busy) return;
+    const stack = direction === "undo" ? undoStack : redoStack;
+    const entry = stack.at(-1);
+    if (!entry) return;
+    const original = snapshot(active);
+    if (direction === "undo") {
+      setUndoStack(stack.slice(0, -1)); setRedoStack(current => [...current, original].slice(-12));
+    } else {
+      setRedoStack(stack.slice(0, -1)); setUndoStack(current => [...current, original].slice(-12));
+    }
+    restore(entry);
+  }
+  const applyRefinement = (route: Route, action: Refinement) => {
+    const next = refine(route, action);
+    if (action === "half") next.waypoints = routePins(route);
+    void generate(next, snapshot(route), action);
+  };
+  async function generate(nextPlan = plan, original?: RouteSnapshot, action?: Refinement) {
     if (request.current) return;
     const parsed = planSchema.safeParse(nextPlan);
     if (!parsed.success) {
@@ -220,15 +270,22 @@ export default function Wayform() {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify(parsed.data), signal: controller.signal,
       });
-      const body = await response.json() as { routes?: Route[]; error?: string };
+      const body = await response.json() as { routes?: Route[]; error?: string; suggestions?: string[] };
       if (!response.ok) throw new Error(body.error || "Unable to generate routes.");
-      const routes = body.routes ?? [];
+      const incoming = body.routes ?? [];
+      const routes = original && action ? refinementCandidates(original.active, incoming, action) : incoming;
       if (!routes.length) {
-        setFailure("No route met the current settings. Try a different start, a wider distance range, or another route shape.");
+        setFailure(incoming.length && action === "half" ? "The alternatives did not keep enough of the first half while changing the second. The original route is still available." :
+          incoming.length && action === "distinct" ? "The alternatives shared too much of your original route. Try a new starting direction or a different start." :
+            `No route met these settings. ${body.suggestions?.join(" ") ?? "Try a different start, a wider distance range, or another route shape."}`);
         return;
       }
-      setResults(routes); setActive(routes[0]); setCenter(parsed.data.start);
-      setData(current => ({ ...current, recent: [...routes, ...current.recent.filter(route => !routes.some(value => value.id === route.id))].slice(0, 12), recentPlaces: rememberPlace(current.recentPlaces, parsed.data.start) }));
+      if (controller.signal.aborted) return;
+      if (original) setUndoStack(current => [...current, original].slice(-12));
+      else setUndoStack([]);
+      setRedoStack([]);
+      setPlan(parsed.data); setResults(routes); setActive(routes[0]); setCenter(parsed.data.start);
+      setData(current => ({ ...current, recent: [...routes, ...current.recent.filter(route => !routes.some(value => value.id === route.id))].slice(0, 12), recentPlaces: rememberPlace(current.recentPlaces, parsed.data.start), activityPlans: { ...current.activityPlans, [parsed.data.activity]: parsed.data } }));
       go("results");
     } catch (error) {
       if (!controller.signal.aborted) setFailure(error instanceof Error ? error.message : "Unable to generate routes.");
@@ -250,7 +307,7 @@ export default function Wayform() {
     const copy = reverse && route.plan.end ? {
       ...route.plan, start: route.plan.end, end: route.plan.start, waypoints: [...route.plan.waypoints].reverse(), heading: null,
     } : route.plan;
-    setPlan(copy); setCenter(copy.start); setStep(reverse ? 7 : 2); setEdit(true);
+    setPlan(copy); setCenter(copy.start); setStep(reverse ? 7 : 2); setEdit(true); setMode("personal");
     go("create");
   };
   const replaceRoute = (route: Route) => {
@@ -296,26 +353,55 @@ export default function Wayform() {
   };
   const reset = () => {
     setData(defaults); setPreferred(defaultPlan); setPlan(defaultPlan); setCenter(boulder);
-    setActive(null); setResults([]); setResetConfirm(false);
+    setActive(null); setResults([]); setResetConfirm(false); setUndoStack([]); setRedoStack([]); setFeatureList([]); setFeature(null);
     try { localStorage.removeItem(STORAGE_KEY); } catch {}
     setToast("Local Wayform information cleared.");
   };
 
   const visibleRoutes = useMemo(() => (libraryTab === "saved" ? data.saved : data.recent)
     .filter(route => filter === "all" || (filter === "gpx" ? route.source === "gpx" : route.source !== "gpx" && route.plan.activity === filter))
+    .filter(route => (!onlyFavorites || route.memory?.favorite) && (!collection || route.memory?.collection?.trim() === collection))
     .sort((a, b) => sort === "distance" ? a.meters - b.meters : sort === "elevation" ? (b.ascent ?? -Infinity) - (a.ascent ?? -Infinity) : b.created.localeCompare(a.created)),
-  [libraryTab, data.saved, data.recent, filter, sort]);
-  const displayedRoutes = useMemo(() => view === "results" ? results : view === "detail" && active ? [active] : noRoutes, [view, results, active]);
+  [libraryTab, data.saved, data.recent, filter, sort, onlyFavorites, collection]);
+  const displayedRoutes = useMemo(() => view === "results" ? results : (view === "detail" || (view === "create" && edit)) && active ? [active] : noRoutes, [view, results, active, edit]);
   const mapCenter = view === "detail" && active ? active.plan.start : view === "create" ? plan.start : center;
   const mapPlan = view === "create" ? plan : view === "results" || view === "detail" ? active?.plan : null;
   const activeNav = view === "results" ? "create" : view === "detail" ? (detailFrom === "results" ? "create" : detailFrom) : view;
+  const learned = useMemo(() => learnedDefaults(data, data.preferred.activity), [data]);
+  const changeMode = (value: PlanningMode) => {
+    setMode(value); setPick(null); setFailure("");
+    if (value === "quick" && !edit) {
+      const applies = data.learn && !data.preferred.strictGain && data.preferred.priorities?.elevation !== "required";
+      const preferences = applies ? learned : {};
+      setPlan({ ...data.preferred, ...preferences, start: center });
+    }
+  };
+  const applyLanguage = (value: Plan, workout: boolean) => {
+    setPlan(value); setMode("advanced"); setWithWorkout(workout); setFailure("");
+  };
+  const memorize = (route: Route, memory: NonNullable<Route["memory"]>) => {
+    const updated = { ...route, memory };
+    replaceRoute(updated);
+    setData(current => current.saved.some(item => item.id === updated.id) ? current : { ...current, saved: [updated, ...current.saved] });
+  };
+  const collections = [...new Set(data.saved.map(route => route.memory?.collection?.trim()).filter((name): name is string => !!name))].sort();
   const showMap = view !== "profile" && view !== "library";
   const fromDetail = () => {
     go(detailFrom);
     if (detailFrom === "results") setActive(results.find(route => route.id === active?.id) ?? results[0] ?? null);
   };
+  const useActivity = (activity: Activity) => {
+    if (activity === plan.activity) return;
+    const remembered = data.activityPlans[activity];
+    if (remembered && !edit && mode !== "advanced") {
+      const inferred = data.learn && mode === "quick" && !remembered.strictGain && remembered.priorities?.elevation !== "required" ? learnedDefaults(data, activity) : {};
+      setPlan({ ...remembered, ...inferred, start: plan.start }); setFailure("");
+      return;
+    }
+    update(changeActivity(plan, activity));
+  };
   const fields = {
-    plan, update, units: data.units, starts: data.starts, recentPlaces: data.recentPlaces,
+    plan, update, onActivity: useActivity, units: data.units, starts: data.starts, recentPlaces: data.recentPlaces,
     onStart: usePlace, onSaveStart: () => saveStart(plan.start), onLocate: locate, pick, onPick: choosePick,
   };
 
@@ -326,7 +412,7 @@ export default function Wayform() {
       <button type="button" className="header-place" onClick={() => navigate("explore")}><MapPin size={15}/><span>{center.label}</span><ChevronDown size={13}/></button>
       <button type="button" className="mobile-profile icon-button" aria-label="Open profile" onClick={() => navigate("profile")}><UserRound size={18}/></button>
     </header>
-    <main className={`workspace view-${view} ${showMap ? "has-map" : "wide-view"}`}>
+    <main className={`workspace view-${view} ${showMap ? "has-map" : "wide-view"} ${view === "create" && mode === "advanced" ? "map-first" : ""}`}>
       <div className="panel" ref={panel}>
         {storageError && <p className="inline-error" role="alert">Device storage is full or unavailable. Export important routes before closing this page.</p>}
         {view === "home" && <>
@@ -336,8 +422,8 @@ export default function Wayform() {
             <p>Tell us how you want to move. We’ll find real paths that fit your distance, terrain, and time.</p>
             <div className="home-actions"><button type="button" className="button primary" onClick={() => startCreate()}><RouteIcon size={19}/> Create a route <ArrowRight size={19} className="action-arrow"/></button>
               <button type="button" className="button quick-button" onClick={() => {
-                const next = { ...data.preferred, start: center };
-                setPlan(next); setStep(7); setEdit(false); go("create"); void generate(next);
+                const next = { ...data.preferred, ...(data.learn && !data.preferred.strictGain && data.preferred.priorities?.elevation !== "required" ? learned : {}), start: center };
+                setPlan(next); setStep(0); setEdit(false); setMode("quick"); go("create");
               }}>Quick generate <ArrowUpRight size={15}/></button></div>
           </section>
           <section className="home-section activity-section"><div className="section-heading"><h2>Choose your activity</h2></div>
@@ -358,7 +444,13 @@ export default function Wayform() {
         </>}
 
         {view === "create" && <>
-          <Wizard {...fields} step={step} setStep={value => { setStep(value); setPick(null); setFailure(""); }} generate={() => void generate()} busy={busy} edit={edit}/>
+          <ModePicker mode={mode} select={changeMode}/>
+          <LanguagePlanner plan={plan} apply={applyLanguage}/>
+          {mode === "personal" ? <Wizard {...fields} step={step} setStep={value => { setStep(value); setPick(null); setFailure(""); }} generate={() => void generate(plan, edit && active ? snapshot(active) : undefined)} busy={busy} edit={edit}/> :
+            mode === "quick" ? <QuickBuilder {...fields} submit={() => void generate(plan, edit && active ? snapshot(active) : undefined)} busy={busy}/> :
+            <AdvancedBuilder {...fields} withWorkout={withWorkout} submit={() => void generate(plan, edit && active ? snapshot(active) : undefined)} busy={busy}/>}
+          {mode !== "advanced" && mode !== "quick" && (plan.activity === "run" || plan.workout) && <button type="button" className="text-button" onClick={() => { setMode("advanced"); setWithWorkout(true); }}>Open workout builder <ArrowUpRight size={15}/></button>}
+          <Conditions key={plan.start.coordinates.join(",")} start={plan.start}/>
           {configured === false && step === 7 && !failure && <p className="notice"><CircleHelp size={17}/> Route generation requires an openrouteservice key. See the setup instructions for the server.</p>}
           {busy && <div className="generation-status" role="status"><span className="spinner"/><div><strong>Checking the local path network</strong><p>{slow ? "The routing provider is still calculating alternatives." : "Requesting and comparing activity-specific routes."}</p></div><button type="button" className="text-button" onClick={cancel}>Cancel</button></div>}
           {failure && <p className="inline-error" role="alert">{failure}</p>}
@@ -370,6 +462,11 @@ export default function Wayform() {
           <PlaceSearch label="Explore locations" current={center} onSelect={usePlace}/>
           <div className="button-row wrap"><button type="button" className="button secondary" onClick={locate}><LocateFixed size={16}/> Use my location</button><button type="button" className="button secondary" aria-pressed={pick === "start"} onClick={() => choosePick("start")}><MapPin size={16}/> Pick on map</button><button type="button" className="button secondary" onClick={() => saveStart(center)}><Bookmark size={16}/> Save start</button></div>
           <button type="button" className="button primary" onClick={() => startCreate()}>Plan from here <ArrowRight size={17}/></button>
+          <ExploreFeatures area={mapCenterPoint} fallback={tileFeatures} features={featureList} current={feature} select={setFeature}
+            loadFeatures={value => { setFeatureList(value); setFeature(null); }} planVia={place => {
+              const next: Plan = { ...data.preferred, start: center, shape: "loop", waypoints: [place], end: null };
+              setPlan(next); setMode("advanced"); setWithWorkout(false); setStep(3); setEdit(false); go("create"); void generate(next);
+            }}/>
           {data.starts.length > 0 && <div><h2>Saved starting locations</h2><div className="chips">{data.starts.map(place => <button key={place.coordinates.join(",")} type="button" onClick={() => usePlace(place)}>{place.label}</button>)}</div></div>}
         </section>}
 
@@ -378,21 +475,30 @@ export default function Wayform() {
           <div><div className="eyebrow">Route results</div><h1>Choose your route.</h1><p className="muted intro">{results.length} {results.length === 1 ? "route" : "distinct routes"} found near {plan.start.label}.</p></div>
           <div className="route-alternatives" aria-label="Route alternatives">{results.map((route, index) => {
             const Icon = activityIcons[route.plan.activity];
-            return <button type="button" key={route.id} aria-pressed={active.id === route.id} onClick={() => { setActive(route); setHighlight(null); }}><span className="route-list-icon"><Icon size={18}/></span><span><strong>{route.recommendation || `Alternative ${index + 1}`}</strong><small>{formatDistance(route.meters, data.units)} · {formatTime(route.seconds)} · {formatHeight(route.ascent, data.units)} gain</small></span><span className="match-mini">{route.score}%</span></button>;
+            return <button type="button" key={route.id} aria-pressed={active.id === route.id} onClick={() => { setActive(route); setHighlight(null); }}><span className="route-list-icon" style={{ color: routeColors[index % routeColors.length] }}><Icon size={18}/></span><span><strong>{route.recommendation || `Alternative ${index + 1}`}</strong><small>{formatDistance(route.meters, data.units)} · {formatTime(route.seconds)} · {formatHeight(route.ascent, data.units)} gain</small></span><span className="match-mini">{route.score === null ? "—" : `${route.score}%`}</span></button>;
           })}</div>
+          {results.length > 1 && <details className="stage-disclosure"><summary>Compare side by side <ChevronDown size={17}/></summary><RouteComparison routes={results} active={active.id} units={data.units} select={route => { setActive(route); setHighlight(null); }}/></details>}
+          <Refinements route={active} busy={busy} change={action => applyRefinement(active, action)} waypoint={choosePick} undo={() => undoRedo("undo")} redo={() => undoRedo("redo")} canUndo={undoStack.length > 0} canRedo={redoStack.length > 0}/>
+          {busy && <div className="generation-status" role="status"><span className="spinner"/> Finding alternatives… <button type="button" className="text-button" onClick={cancel}>Cancel</button></div>}
+          {failure && <p className="inline-error" role="alert">{failure}</p>}
           <RouteDetail route={active} units={data.units} saved={data.saved.some(route => route.id === active.id)} onHover={setHighlight} actions={{
             save: () => saveRoute(active), rename: () => { setRename(true); setNewName(active.name); }, duplicate: () => duplicate(active), edit: () => editRoute(active),
             reverse: () => editRoute(active, true), exportFile: () => downloadRoute(active), share: () => void share(active),
           }}/>
+          <RouteMemory route={active} save={value => memorize(active, value)}/>
           <button type="button" className="button secondary" onClick={() => showRoute(active, "results")}>Open route details <ArrowUpRight size={17}/></button>
         </section>}
 
         {view === "detail" && active && <section className="stacked-page">
           <button type="button" className="text-button back-link" onClick={fromDetail}><ArrowLeft size={16}/> {detailFrom === "results" ? "Back to alternatives" : detailFrom === "home" ? "Back home" : "Back to library"}</button>
+          <Refinements route={active} busy={busy} change={action => applyRefinement(active, action)} waypoint={choosePick} undo={() => undoRedo("undo")} redo={() => undoRedo("redo")} canUndo={undoStack.length > 0} canRedo={redoStack.length > 0}/>
+          {busy && <div className="generation-status" role="status"><span className="spinner"/> Finding alternatives… <button type="button" className="text-button" onClick={cancel}>Cancel</button></div>}
+          {failure && <p className="inline-error" role="alert">{failure}</p>}
           <RouteDetail route={active} units={data.units} saved={data.saved.some(route => route.id === active.id)} onHover={setHighlight} actions={{
             save: () => saveRoute(active), rename: () => { setRename(true); setNewName(active.name); }, duplicate: () => duplicate(active), edit: () => editRoute(active),
             reverse: () => editRoute(active, true), exportFile: () => downloadRoute(active), share: () => void share(active),
           }}/>
+          <RouteMemory route={active} save={value => memorize(active, value)}/>
         </section>}
 
         {view === "library" && <section className="stacked-page library-page">
@@ -401,30 +507,47 @@ export default function Wayform() {
           <div className="library-controls"><div className="tab-switch"><button type="button" aria-pressed={libraryTab === "saved"} onClick={() => setLibraryTab("saved")}>Saved <span>{data.saved.length}</span></button><button type="button" aria-pressed={libraryTab === "recent"} onClick={() => setLibraryTab("recent")}>Recent <span>{data.recent.length}</span></button></div>
             <label className="select-inline"><span className="sr-only">Filter activity</span><select value={filter} onChange={event => setFilter(event.target.value)}><option value="all">All activities</option>{Object.entries(activities).map(([key, activity]) => <option value={key} key={key}>{activity.label}</option>)}<option value="gpx">Imported GPX</option></select></label>
             <label className="select-inline"><span className="sr-only">Sort routes</span><select value={sort} onChange={event => setSort(event.target.value)}><option value="date">Newest first</option><option value="distance">Shortest first</option><option value="elevation">Most elevation gain</option></select></label></div>
+          <div className="library-controls"><button type="button" className="button secondary" aria-pressed={onlyFavorites} onClick={() => setOnlyFavorites(!onlyFavorites)}>Favorites only</button>
+            {collections.length > 0 && <label className="select-inline"><span className="sr-only">Filter collection</span><select value={collection} onChange={event => setCollection(event.target.value)}><option value="">All collections</option>{collections.map(name => <option key={name}>{name}</option>)}</select></label>}</div>
           {visibleRoutes.length ? <div>{visibleRoutes.map(route => <div key={route.id} className="library-row"><RouteListItem route={route} units={data.units} onClick={() => showRoute(route, "library")}/>
             <button type="button" className="icon-button delete-button" aria-label={`Delete ${route.name}`} onClick={() => setDeleteId(route.id)}><Trash2 size={16}/></button></div>)}</div> :
-            <EmptyState icon={FolderOpen} title={filter === "all" ? (libraryTab === "saved" ? "No saved routes yet" : "No recent routes yet") : "No routes match this filter"} description={libraryTab === "saved" ? "Save a generated route or import a GPX track." : "Create a route to start your history."}/>}
+            <EmptyState icon={FolderOpen} title={filter === "all" && !onlyFavorites && !collection ? (libraryTab === "saved" ? "No saved routes yet" : "No recent routes yet") : "No routes match this filter"} description={libraryTab === "saved" ? "Save a generated route or import a GPX track." : "Create a route to start your history."}/>}
         </section>}
 
         {view === "profile" && <section className="stacked-page profile-page">
           <div><div className="eyebrow">Profile</div><h1>Make Wayform yours.</h1><p className="muted intro">Set your defaults for the way you like to move.</p></div>
           <div className="tab-switch"><button type="button" aria-pressed={profileSection === "preferences"} onClick={() => setProfileSection("preferences")}><SlidersHorizontal size={16}/> Preferences</button><button type="button" aria-pressed={profileSection === "devices"} onClick={() => setProfileSection("devices")}><Watch size={17}/> Devices</button></div>
-          {profileSection === "devices" ? <section className="settings-group"><div className="section-heading"><h2>Garmin Connect</h2><Watch size={19}/></div><p className="muted">Transfer a Wayform route using its GPX file and Garmin Connect.</p>
-            <ol className="numbered"><li>Open your route in Wayform and choose <strong>Export GPX</strong>.</li><li>In Garmin Connect on the web, open <strong>Training &amp; Planning → Courses</strong>, choose <strong>Import</strong>, and select the GPX file.</li><li>Choose a course type, save the course, and select <strong>Send to Device</strong> for a compatible watch.</li><li>Sync the watch with Garmin Connect, then open Courses in the activity’s navigation menu. Menus vary by watch.</li></ol>
-            <a className="text-button" href="https://connect.garmin.com/modern/courses" target="_blank" rel="noreferrer">Open Garmin Connect <ArrowUpRight size={15}/></a></section> :
+          {profileSection === "devices" ? <DevicePanel/> :
             <><section className="settings-group"><h2>Display</h2><div className="settings-selects"><label className="field"><span>Units</span><select value={data.units} onChange={event => patch({ units: event.target.value as LocalData["units"] })}><option value="km">Kilometers</option><option value="mi">Miles</option></select></label>
               <label className="field"><span>Appearance</span><select value={data.appearance} onChange={event => patch({ appearance: event.target.value as LocalData["appearance"] })}><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
-              <label className="field"><span>Map style</span><select value={data.mapStyle} onChange={event => patch({ mapStyle: event.target.value as LocalData["mapStyle"] })}><option value="outdoors">Outdoors</option><option value="minimal">Minimal</option><option value="night">Night</option></select></label></div></section>
+              <label className="field"><span>Map style</span><select value={data.mapStyle} onChange={event => patch({ mapStyle: event.target.value as LocalData["mapStyle"] })}><option value="outdoors">Outdoors</option><option value="minimal">Minimal</option><option value="night">Night</option>{process.env.NEXT_PUBLIC_TOPO_STYLE_URL && <option value="topographic">Topographic</option>}{process.env.NEXT_PUBLIC_SATELLITE_STYLE_URL && <option value="satellite">Satellite</option>}</select></label></div></section>
             <section className="settings-group"><h2>Quick generate defaults</h2><p className="muted">These settings fill in a new plan. Quick generate uses your current planning location.</p>
               {[0, 2, 3, 4, 5, 6].map((index, position) => <details className="settings-details" key={index}><summary>{["Activity", "Distance", "Shape and waypoints", "Terrain", "Elevation", "Priorities"][position]}<ChevronDown size={17}/></summary>
-                <PlanFields {...fields} step={index} plan={preferred} update={value => setPreferred(current => ({ ...current, ...value }))} onPick={() => setToast("Use place search here, or pick points on the map in Create.")}/></details>)}
+                <PlanFields {...fields} step={index} plan={preferred} update={value => setPreferred(current => ({ ...current, ...value }))} onActivity={activity => setPreferred(current => changeActivity(current, activity))} onPick={() => setToast("Use place search here, or pick points on the map in Create.")}/></details>)}
               <PlaceSearch label="Default start" current={preferred.start} onSelect={start => setPreferred(value => ({ ...value, start }))}/>
               <button type="button" className="button primary" onClick={() => {
                 const checked = planSchema.safeParse(preferred);
                 if (!checked.success) { setToast(checked.error.issues[0].message); return; }
                 patch({ preferred: checked.data }); setCenter(preferred.start); setToast("Defaults saved on this device.");
               }}>Save defaults</button></section>
+            <section className="settings-group"><h2>Activity presets</h2>
+              <label className="field"><span>Preset name</span><input maxLength={60} value={presetName} onChange={event => setPresetName(event.target.value)} placeholder="Weekend trail run"/></label>
+              <button type="button" className="button secondary" disabled={!presetName.trim() || data.presets.length >= 12} onClick={() => {
+                const checked = planSchema.safeParse(preferred);
+                if (!checked.success) { setToast(checked.error.issues[0].message); return; }
+                patch({ presets: [{ id: crypto.randomUUID(), name: presetName.trim(), plan: checked.data }, ...data.presets] }); setPresetName("");
+              }}>Save these defaults as a preset</button>
+              {data.presets.map(preset => <div className="list-field" key={preset.id}><button type="button" className="text-button" onClick={() => {
+                setPreferred(preset.plan); patch({ preferred: preset.plan }); setCenter(preset.plan.start); setToast("Preset applied to Quick Generate.");
+              }}>{preset.name}</button><button type="button" className="icon-button" aria-label={`Remove preset ${preset.name}`} onClick={() => patch({presets: data.presets.filter(item => item.id !== preset.id)})}><Trash2 size={16}/></button></div>)}
+            </section>
+            <section className="settings-group"><h2>Learned preferences</h2>
+              <label className="check-field"><input type="checkbox" checked={data.learn} onChange={event => patch({learn: event.target.checked})}/>Use highly rated completed routes for Quick Generate</label>
+              <p className="muted">{[learned.shape, learned.hill, ...(learned.surface ?? [])].filter(Boolean).join(" · ") || "No consistent preferences yet. Rate at least two completed routes for the same activity."}</p>
+              <button type="button" className="button secondary" onClick={() => { patch({learnSince: new Date().toISOString()}); setToast("Learned preferences reset. Route ratings are kept."); }}>Reset learned preferences</button>
+            </section>
             <section className="settings-group"><h2>Saved starting locations</h2>{data.starts.length ? data.starts.map(place => <div key={place.coordinates.join(",")} className="list-field"><span><MapPin size={16}/>{place.label}</span><button type="button" className="icon-button" aria-label={`Remove ${place.label}`} onClick={() => patch({ starts: data.starts.filter(value => value !== place) })}><Trash2 size={16}/></button></div>) : <p className="muted">Save a starting location from Create or Explore.</p>}</section>
+            <InstallPanel/>
             <section className="settings-group"><h2>Local data and privacy</h2><p className="muted">Wayform stores your preferences, places, and routes in this browser. Place searches go to Photon. Generating routes sends selected coordinates and constraints to openrouteservice. The map provider receives tile requests for the map area you view.</p><button type="button" className="button secondary danger" onClick={() => setResetConfirm(true)}><Trash2 size={16}/> Clear local Wayform data</button></section></>}
         </section>}
       </div>
@@ -437,6 +560,8 @@ export default function Wayform() {
           finish={mapPlan?.shape === "point" ? mapPlan.end : null} highlight={highlight} style={data.mapStyle} units={data.units}
           onStyle={mapStyle => patch({ mapStyle })} onRoute={id => { const route = results.find(value => value.id === id); if (view === "results" && route) { setActive(route); setHighlight(null); } }}
           onLocate={view === "results" || view === "detail" ? () => { navigate("explore"); locate(); } : locate}
+          features={view === "explore" ? featureList : undefined} selectedFeature={feature?.id} onFeature={id => setFeature(featureList.find(item => item.id === id) ?? null)}
+          onMapCenter={view === "explore" ? (point, features) => { setMapCenterPoint(point); setTileFeatures(features); } : undefined}
           onPick={pick ? pickPlace : null} pickLabel={pick ? pickLabels[pick] : ""} focus={focus}/>
         <div className="map-footer"><span><Crosshair size={14}/> {mapCenter.coordinates[1].toFixed(3)}°, {mapCenter.coordinates[0].toFixed(3)}°</span><button type="button" className="text-button" onClick={() => view === "home" ? navigate("explore") : setFocus(value => value + 1)}>{view === "home" ? "Explore map" : "Recenter map"} <ArrowUpRight size={14}/></button></div>
       </section>}

@@ -1,0 +1,17 @@
+export const deviceTransfers = [
+  { name: "Garmin", title: "Garmin Connect", formats: ["GPX"], url: "https://connect.garmin.com/modern/courses",
+    steps: ["Export GPX from a Wayform route.", "In Garmin Connect on the web, open Training & Planning → Courses → Import and select the GPX file.", "Choose a course type, save it, and choose Send to Device for a compatible watch.", "Sync the watch and open Courses in the activity’s navigation menu."],
+  },
+  { name: "COROS", title: "COROS app", formats: ["GPX"], url: "https://support.coros.com/",
+    steps: ["Export the route as GPX and share it to the COROS app from your phone.", "Save it in your route library, then select your compatible device to sync it."],
+  },
+  { name: "Suunto", title: "Suunto app", formats: ["GPX"], url: "https://www.suunto.com/Support/",
+    steps: ["Export the route as GPX and import it in the Suunto app from the map or route library.", "Enable use on your compatible watch and sync it."],
+  },
+  { name: "Wahoo", title: "Wahoo ELEMNT", formats: ["GPX"], url: "https://support.wahoofitness.com/",
+    steps: ["Export GPX and use your phone’s share menu to open it in the compatible Wahoo app.", "Sync the imported route to your ELEMNT device."],
+  },
+  { name: "Apple Watch", title: "Apple Watch-compatible apps", formats: ["GPX"], url: null,
+    steps: ["Export the GPX to Files or share it to a navigation app that supports GPX import.", "Follow that app’s instructions to send the route to Apple Watch."],
+  },
+] as const;

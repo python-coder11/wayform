@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { activities, crowDistance, destination, distanceRange, type Factor, type Plan, type Point, type Position, type Route, type Surface } from "./model";
+import { activities, crowDistance, destination, distanceRange, type Factor, type IndexedSection, type Plan, type Point, type Position, type Route, type Surface } from "./model";
+import { allocateWorkout, coverage, infrastructure, materialGroups } from "./route-intelligence";
 import { ServiceError } from "./server";
 
 const providerPoint = z.union([
@@ -17,10 +18,11 @@ const feature = z.object({
     ascent: z.number().nonnegative().optional(),
     descent: z.number().nonnegative().optional(),
     extras: z.record(z.string(), z.object({
+      values: z.array(z.tuple([z.number().int().nonnegative(), z.number().int().nonnegative(), z.number()])).optional().catch(undefined),
       summary: z.array(z.object({ value: z.number(), distance: z.number().nonnegative() })).optional(),
     })).optional(),
     warnings: z.array(z.object({ code: z.number(), message: z.string() })).optional(),
-    segments: z.array(z.object({ steps: z.array(z.object({ type: z.number(), distance: z.number().nonnegative() })).optional() })).optional(),
+    segments: z.array(z.object({ steps: z.array(z.object({ type: z.number(), distance: z.number().nonnegative(), way_points: z.tuple([z.number().int().nonnegative(), z.number().int().nonnegative()]).optional() })).optional() })).optional(),
   }),
 });
 
@@ -34,6 +36,9 @@ type Candidate = {
   surfaces: Surface[];
   ways: Surface[];
   turns: number | null;
+  turnIndices: number[] | null;
+  surfaceSections: IndexedSection[];
+  difficulty: Route["trailDifficulty"];
   limitations: string[];
 };
 
@@ -58,7 +63,7 @@ function extras(entries: { value: number; distance: number }[] | undefined, name
   }));
 }
 
-export function parseFeatures(data: unknown, shape: Route["shape"]): Candidate[] {
+export function parseFeatures(data: unknown, shape: Route["shape"], profile?: string): Candidate[] {
   const response = z.object({ features: z.array(z.unknown()).max(8) }).safeParse(data);
   if (!response.success) throw new ServiceError("The routing provider returned an unreadable response.", 502);
   return response.data.features.flatMap(raw => {
@@ -68,9 +73,17 @@ export function parseFeatures(data: unknown, shape: Route["shape"]): Candidate[]
     // ORS warning 1 flags a route traversing ways with access restrictions.
     if (properties.warnings?.some(warning => warning.code === 1 || warning.code === 3)) return [];
     const ways = extras(properties.extras?.waytype?.summary, wayNames);
-    if (ways.some(way => way.name === "Construction")) return [];
+    if (ways.some(way => way.name === "Construction") || properties.extras?.waytype?.values?.some(([, , value]) => value === 10)) return [];
     const gain = measuredGain(geometry.coordinates);
     const steps = properties.segments?.flatMap(segment => segment.steps ?? []);
+    const maneuvers = steps?.filter(step => step.type !== 10 && step.type !== 11);
+    const surfaceSections = (properties.extras?.surface?.values ?? [])
+      .filter(([from, to]) => from < to && to < geometry.coordinates.length)
+      .map(([from, to, value]) => ({ from, to, label: surfaceNames[value] ?? "Unknown" }));
+    const scale = profile === "cycling-mountain" ? "OSM MTB technical scale" : profile === "foot-hiking" ? "OSM SAC hiking scale" : null;
+    const ratings = profile === "cycling-mountain" ? ["0", "1", "2", "3", "4", "5", "6"] :
+      ["Hiking", "Mountain hiking", "Demanding mountain hiking", "Alpine hiking", "Demanding alpine hiking", "Difficult alpine hiking"];
+    const recorded = (properties.extras?.traildifficulty?.summary ?? []).flatMap(entry => entry.distance > 0.5 && ratings[entry.value - 1] ? [ratings[entry.value - 1]] : []);
     return [{
       points: geometry.coordinates, shape,
       meters: properties.summary.distance, seconds: properties.summary.duration,
@@ -78,7 +91,9 @@ export function parseFeatures(data: unknown, shape: Route["shape"]): Candidate[]
       descent: properties.descent ?? properties.summary.descent ?? gain.descent,
       surfaces: extras(properties.extras?.surface?.summary, surfaceNames),
       ways,
-      turns: steps?.length ? steps.filter(step => step.type !== 10 && step.type !== 11).length : null,
+      turns: steps?.length ? maneuvers?.length ?? 0 : null,
+      turnIndices: steps?.length && maneuvers?.every(step => step.way_points) ? maneuvers.map(step => step.way_points![0]) : null,
+      surfaceSections, difficulty: scale && recorded.length ? [...new Set(recorded)].map(level => ({ scale, level })) : undefined,
       limitations: (properties.warnings ?? []).map(warning => warning.message),
     }];
   });
@@ -152,21 +167,41 @@ const hillTargets: Partial<Record<Plan["hill"], [number, number]>> = {
   "As flat as possible": [0, 5], "Mostly flat": [0, 15], "Rolling terrain": [12, 32],
   "Hilly terrain": [25, 65], "Sustained climbs": [45, 120],
 };
+const activityWeights = {
+  run: { distance: 5, repeat: 3, terrain: 2, surface: 3, navigation: 2 },
+  walk: { distance: 3, repeat: 1, terrain: 3, surface: 2, navigation: 3 },
+  hike: { distance: 3, repeat: 2, terrain: 5, surface: 3, navigation: 2 },
+  road: { distance: 4, repeat: 2, terrain: 3, surface: 5, navigation: 2 },
+  gravel: { distance: 4, repeat: 2, terrain: 3, surface: 5, navigation: 2 },
+  mtb: { distance: 3, repeat: 2, terrain: 4, surface: 5, navigation: 2 },
+};
 const clamp = (value: number) => Math.min(1, Math.max(0, value));
 const deviation = (value: number, min: number, max: number) => Math.max(min - value, value - max, 0);
 
 export function analyze(candidate: Candidate, plan: Plan, repeat: number): Route | null {
   const target = plan.km * 1000;
+  const priorities = plan.priorities;
+  const weights = activityWeights[plan.activity];
+  const surface = priorities?.surface;
+  const corridor = priorities?.corridor;
+  const repeatPreference = priorities?.repeat;
+  const surfaceCoverage = surface && coverage(candidate.surfaces, materialGroups[surface.group], candidate.meters);
+  const corridorCoverage = corridor && coverage(candidate.ways, infrastructure[corridor.group], candidate.meters);
+  const workout = plan.workout && allocateWorkout(candidate.points, candidate.meters, plan.workout, candidate.surfaceSections, candidate.turnIndices);
+  if (plan.workout && !workout) return null;
+  if (surface?.level === "required" && surfaceCoverage!.match * 100 < surface.percent) return null;
+  if (corridor?.level === "required" && corridorCoverage!.match * 100 < corridor.percent) return null;
+  if (repeatPreference?.level === "required" && repeat * 100 > repeatPreference.percent) return null;
   const [minKm, maxKm] = distanceRange(plan);
   const min = minKm * 1000;
   const max = maxKm * 1000;
   const distanceMiss = deviation(candidate.meters, min, max);
   const grade = plan.maxGrade === undefined ? null : maxGrade(candidate.points);
   const gainMiss = candidate.ascent === null ? null : deviation(candidate.ascent, plan.minGain ?? 0, plan.maxGain ?? Infinity);
-  if (plan.strictDistance && distanceMiss > 0) return null;
+  if ((priorities?.distance === "required" || (priorities?.distance === undefined && plan.strictDistance)) && distanceMiss > 0) return null;
   if (candidate.shape !== "point" && distanceMiss > target * 0.55) return null;
-  if (plan.strictGain && (gainMiss === null || gainMiss > 0)) return null;
-  if (plan.strictGrade && (grade === null || grade > plan.maxGrade!)) return null;
+  if ((priorities?.elevation === "required" || (priorities?.elevation === undefined && plan.strictGain)) && (gainMiss === null || gainMiss > 0)) return null;
+  if ((priorities?.gradient === "required" || (priorities?.gradient === undefined && plan.strictGrade)) && (grade === null || grade > plan.maxGrade!)) return null;
   if (candidate.shape === "loop" && repeat > 0.52) return null;
   if (candidate.shape === "return" && repeat < 0.33) return null;
   if (candidate.shape === "eight" && repeat > 0.28) return null;
@@ -174,39 +209,58 @@ export function analyze(candidate: Candidate, plan: Plan, repeat: number): Route
   const factors: Factor[] = [];
   const limitations = [...candidate.limitations];
   const missing = new Set<string>();
-  const add = (label: string, value: number, weight: number, detail: string) => {
-    factors.push({ label, score: Math.round(clamp(value) * 100), weight, detail });
+  const add = (label: string, value: number, weight: number, detail: string, evidence: Factor["evidence"] = "measured") => {
+    factors.push({ label, score: Math.round(clamp(value) * 100), weight, detail, evidence });
   };
 
-  add("Distance fit", 1 - Math.abs(candidate.meters - target) / Math.max(target * 0.55, 350),
-    4, distanceMiss ? `${(distanceMiss / 1000).toFixed(1)} km outside your requested range` : "Within your requested distance range");
-  if (plan.shape !== "return") {
-    add("Segment repetition", 1 - repeat, plan.quality.includes("Minimal repetition") ? 4 : 1,
-      `About ${Math.round(repeat * 100)}% of sampled map cells were revisited`);
+  if (priorities?.distance !== "none") add("Distance fit", 1 - Math.abs(candidate.meters - target) / Math.max(target * 0.55, 350),
+    weights.distance, distanceMiss ? `${(distanceMiss / 1000).toFixed(1)} km outside your requested range` : "Within your requested distance range");
+  if (repeatPreference?.level !== "none" && (plan.shape !== "return" || repeatPreference)) {
+    const targetRepeat = (repeatPreference?.percent ?? 0) / 100;
+    add("Segment repetition", 1 - Math.max(0, repeat - targetRepeat), repeatPreference || plan.quality.includes("Minimal repetition") ? 5 : weights.repeat,
+      `About ${Math.round(repeat * 100)}% of sampled map cells were revisited`, "estimated");
+  }
+  if (surface && surface.level !== "none") {
+    const known = surfaceCoverage!.known;
+    if (known > 0) add("Surface distribution", surfaceCoverage!.match / (surface.percent / 100), 5,
+      `${Math.round(surfaceCoverage!.match * 100)}% of the entire route has verified ${surface.group} surface`);
+    else missing.add("requested surface distribution");
+  }
+  if (corridor && corridor.level !== "none") {
+    if (corridorCoverage!.known > 0) add("Way type fit", corridorCoverage!.match / (corridor.percent / 100), 4,
+      `${Math.round(corridorCoverage!.match * 100)}% mapped as ${corridor.group === "quiet streets" ? "local streets (traffic unknown)" : corridor.group}`);
+    else missing.add("requested way types");
+  }
+  if (priorities?.accessibility === "preferred") missing.add("accessibility");
+  if (workout) {
+    if (workout.score !== null) add("Workout geography", workout.score / 100, 6, "Uses mapped terrain, surface or navigation evidence for the selected segments", "estimated");
+    if (workout.sections.some(part => part.goal !== undefined && part.suitability === null)) missing.add("workout segment suitability for some sections");
+    missing.add("workout road crossings and interruptions");
   }
 
   const gainTarget = hillTargets[plan.hill];
   if (candidate.ascent === null) missing.add("elevation gain and loss");
-  else if (gainTarget || gainMiss !== null) {
+  else if (priorities?.elevation !== "none" && (gainTarget || gainMiss !== null)) {
     const perKm = candidate.ascent / (candidate.meters / 1000);
     const miss = gainTarget ? deviation(perKm, ...gainTarget) / 55 : (gainMiss ?? 0) / Math.max(35, candidate.ascent);
-    add("Elevation fit", 1 - miss, plan.hill === "Custom gain range" ? 4 : 2, `${Math.round(candidate.ascent)} m total ascent`);
+    add("Elevation fit", 1 - miss, plan.hill === "Custom gain range" ? 5 : weights.terrain, `${Math.round(candidate.ascent)} m total ascent`);
     if (plan.hill === "Sustained climbs") missing.add("sustained climb preference (the score uses overall climb density)");
   }
-  if (plan.maxGrade !== undefined) {
+  if (plan.maxGrade !== undefined && priorities?.gradient !== "none") {
     if (grade === null) missing.add("maximum gradient");
-    else add("Gradient fit", 1 - Math.max(0, grade - plan.maxGrade) / 20, 2, `Steepest measurable grade ${grade.toFixed(0)}% over 40–100 m`);
+    else add("Gradient fit", 1 - Math.max(0, grade - plan.maxGrade) / 20, 2, `Steepest measurable grade ${grade.toFixed(0)}% over 40–100 m`, "estimated");
   }
   const selected = new Set(plan.surface.flatMap(value => compatibleSurfaces[value] ?? []));
-  if (!plan.surface.length && (plan.activity === "gravel" || plan.subtype === "Trail run")) {
+  if (!surface && !plan.surface.length && (plan.activity === "gravel" || plan.activity === "mtb" || plan.subtype === "Trail run")) {
     for (const value of [...compatibleSurfaces.Gravel!, ...compatibleSurfaces["Dirt trails"]!]) selected.add(value);
   }
+  if (!surface && !plan.surface.length && plan.activity === "road") for (const name of materialGroups.paved) selected.add(name);
   const knownSurface = candidate.surfaces.filter(surface => surface.name !== "Unknown").reduce((sum, surface) => sum + surface.meters, 0);
   if (knownSurface < candidate.meters * 0.97) missing.add("surface coverage on some segments");
   if (selected.size && knownSurface > 0) {
     const matching = candidate.surfaces.filter(surface => selected.has(surface.name)).reduce((sum, surface) => sum + surface.meters, 0);
-    const match = matching / knownSurface;
-    add("Surface fit", match, 4 * Math.min(1, knownSurface / candidate.meters), `${Math.round(match * 100)}% of classified surface matches a preferred material`);
+    const match = matching / candidate.meters;
+    add("Surface fit", match, weights.surface, `${Math.round(match * 100)}% of the route has a preferred mapped material`);
   }
   if (plan.surface.includes("Roads") || plan.surface.includes("Sidewalks") || plan.surface.includes("Forest paths")) {
     const selectedWays = new Set(plan.surface.flatMap(surface => surface === "Roads" ? ["State road", "Road", "Street"] : []));
@@ -226,11 +280,11 @@ export function analyze(candidate: Candidate, plan: Plan, repeat: number): Route
   }
   if (plan.environment.length) for (const value of plan.environment) missing.add(value.toLowerCase());
   const navigation = plan.quality.some(value => ["Simpler navigation", "Fewer interruptions", "Continuous paths"].includes(value)) || plan.subtype === "Steady run";
-  if (navigation) {
+  if (priorities?.navigation !== "none" && (navigation || priorities?.navigation === "preferred" || plan.activity === "walk" || plan.subtype === "Progression run")) {
     if (candidate.turns === null) missing.add("maneuver density");
     else {
       const perKm = candidate.turns / (candidate.meters / 1000);
-      add("Navigation simplicity", 1 - perKm / 10, plan.quality.includes("Simpler navigation") ? 4 : 2, `${perKm.toFixed(1)} routing maneuvers per km`);
+      add("Navigation simplicity", 1 - perKm / 10, plan.quality.includes("Simpler navigation") ? 4 : weights.navigation, `${perKm.toFixed(1)} routing maneuvers per km; crossings are unverified`, "estimated");
     }
   }
   for (const value of plan.quality) {
@@ -252,7 +306,9 @@ export function analyze(candidate: Candidate, plan: Plan, repeat: number): Route
   if (missing.size) limitations.push(`Unverified or partially measured: ${[...missing].join(", ")}.`);
 
   const factorWeight = factors.reduce((sum, factor) => sum + factor.weight, 0);
-  const score = Math.round(factors.reduce((sum, factor) => sum + factor.score * factor.weight, 0) / factorWeight);
+  const score = factorWeight ? Math.round(factors.reduce((sum, factor) => sum + factor.score * factor.weight, 0) / factorWeight) : null;
+  const elevationCoverage = candidate.points.filter(point => point[2] !== undefined).length / candidate.points.length;
+  const dataConfidence = Math.round(100 * (0.25 + 0.3 * elevationCoverage + 0.3 * Math.min(1, knownSurface / candidate.meters) + 0.15 * Number(candidate.turns !== null)) * Math.max(0.55, 1 - 0.08 * missing.size));
   const pace = plan.subtype === "Recovery run" ? 8 : plan.subtype === "Tempo route" ? 11 : plan.subtype === "Trail run" ? 7 : activities[plan.activity].kmh;
   const activityTime = plan.activity === "run" || plan.subtype === "Casual cycling";
   return {
@@ -261,7 +317,9 @@ export function analyze(candidate: Candidate, plan: Plan, repeat: number): Route
     seconds: activityTime ? candidate.meters / (pace * 1000) * 3600 : candidate.seconds,
     transportEstimate: activityTime ? "activity pace" : "routing data",
     ascent: candidate.ascent, descent: candidate.descent, surfaces: candidate.surfaces, factors, limitations, score,
-    confidence: missing.size > 3 ? "limited" : missing.size ? "moderate" : "high",
+    confidence: dataConfidence >= 85 ? "high" : dataConfidence >= 65 ? "moderate" : "limited",
+    dataConfidence, repeatPercent: Math.round(repeat * 100), maneuvers: candidate.turns,
+    surfaceSections: candidate.surfaceSections, trailDifficulty: candidate.difficulty, workoutSections: workout?.sections,
   };
 }
 
@@ -284,7 +342,7 @@ export function makeAttempts(plan: Plan): Attempt[] {
   const start = plan.start.coordinates;
   const via = plan.waypoints.map(place => place.coordinates);
   const meters = plan.km * 1000;
-  const angle = plan.heading ?? 15;
+  const angle = plan.heading ?? (15 + (plan.variation ?? 0) * 71) % 360;
   const avoidPolygons = plan.avoid.map(area => {
     const ring = Array.from({ length: 20 }, (_, index) => destination(area.place.coordinates, area.radius, -index * 18));
     if (ring.some(point => Math.abs(point[0] - area.place.coordinates[0]) > 180)) {
@@ -297,7 +355,7 @@ export function makeAttempts(plan: Plan): Attempt[] {
   } : undefined;
   const base = (coordinates: Position[]): RequestBody => ({
     coordinates, radiuses: coordinates.map(() => 250), elevation: true, instructions: true,
-    extra_info: ["surface", "waytype"], ...(avoid ? { options: avoid } : {}),
+    extra_info: ["surface", "waytype", ...(plan.activity === "hike" || plan.activity === "mtb" || plan.subtype === "Trail run" ? ["traildifficulty"] : [])], ...(avoid ? { options: avoid } : {}),
   });
   const attempt = (coordinates: Position[], shape: Route["shape"], required: Position[], preference: RequestBody["preference"] = "recommended"): Attempt => ({
     body: { ...base(coordinates), preference }, shape, required,
@@ -333,7 +391,7 @@ export function makeAttempts(plan: Plan): Attempt[] {
     });
   }
   const loops = (plan.shape === "flexible" ? [11, 38] : [11, 38, 79, 124]).map((seed, index): Attempt => ({
-    body: { ...base([start]), options: { ...avoid, round_trip: { length: Math.min(100000, Math.round(meters * [1, 0.88, 1.12, 0.98][index])), points: 3 + index % 2, seed } } },
+    body: { ...base([start]), options: { ...avoid, round_trip: { length: Math.min(100000, Math.round(meters * [1, 0.88, 1.12, 0.98][index])), points: 3 + index % 2, seed: seed + (plan.variation ?? 0) * 151 } } },
     shape: "loop", required: [start],
   }));
   return plan.shape === "flexible" ? [...loops, returnAttempt(angle + 135, 0.36), returnAttempt(angle + 230, 0.41)] : loops;
@@ -382,12 +440,28 @@ async function callProvider(profile: string, request: Attempt, key: string) {
     throw new ServiceError("The routing provider could not process these settings. Try a shorter distance, fewer points, or another activity.", 502);
   }
   const data: unknown = await response.json().catch(() => null);
-  return parseFeatures(data, request.shape).filter(candidate =>
+  return parseFeatures(data, request.shape, profile).filter(candidate =>
     request.required.every(place => candidate.points.some(point => crowDistance(place, point) <= 275))
     && crowDistance(candidate.points[0], request.required[0]) <= 275
     && (request.shape === "point" ? crowDistance(candidate.points.at(-1)!, request.required.at(-1)!) <= 275
       : crowDistance(candidate.points[0], candidate.points.at(-1)!) <= 25),
   );
+}
+
+export function makeFallbackAttempts(plan: Plan, initial: Attempt[]) {
+  if (plan.shape === "eight") return [];
+  if (plan.shape === "point") {
+    const coordinates = initial[0].required;
+    if (coordinates.length < 2) return [];
+    const midpoint = destination(coordinates[0], Math.min(plan.km * 400, 4000), (plan.heading ?? 40) + 80);
+    return [
+      { ...initial[0], body: { ...initial[0].body, alternative_routes: undefined, preference: "shortest" as const } },
+      ...(coordinates.length < 6 ? [{
+        ...initial[0], body: { ...initial[0].body, alternative_routes: undefined, coordinates: [coordinates[0], midpoint, ...coordinates.slice(1)], radiuses: coordinates.concat(midpoint).map(() => 250) },
+      }] : []),
+    ].filter(attempt => !initial.some(entry => JSON.stringify(entry.body) === JSON.stringify(attempt.body)));
+  }
+  return makeAttempts({ ...plan, variation: ((plan.variation ?? 0) + 1) % 100, ...(plan.heading !== null ? { heading: (plan.heading + 52) % 360 } : {}) }).filter(attempt => !initial.some(entry => JSON.stringify(entry.body) === JSON.stringify(attempt.body))).slice(0, 2);
 }
 
 function mergeLobes(a: Candidate, b: Candidate): Candidate | null {
@@ -398,12 +472,15 @@ function mergeLobes(a: Candidate, b: Candidate): Candidate | null {
     ascent: a.ascent === null || b.ascent === null ? null : a.ascent + b.ascent,
     descent: a.descent === null || b.descent === null ? null : a.descent + b.descent,
     turns: a.turns === null || b.turns === null ? null : a.turns + b.turns,
+    turnIndices: a.turnIndices && b.turnIndices ? [...a.turnIndices, ...b.turnIndices.map(index => index + a.points.length - 1)] : null,
+    surfaceSections: [...a.surfaceSections, ...b.surfaceSections.map(({from,to,label}) => ({from: from + a.points.length - 1, to: to + a.points.length - 1, label}))],
+    difficulty: [...a.difficulty ?? [], ...b.difficulty ?? []].filter((item, index, values) => values.findIndex(other => other.level === item.level && other.scale === item.scale) === index),
     ways: [...a.ways, ...b.ways], surfaces: [...a.surfaces, ...b.surfaces],
     limitations: [...new Set([...a.limitations, ...b.limitations])],
   };
 }
 
-export async function generateRoutes(plan: Plan, attempts: Attempt[], key: string) {
+export async function generateRoutes(plan: Plan, attempts: Attempt[], key: string, reserveFallback?: (requests: number) => boolean) {
   const profile = plan.subtype === "Casual cycling" ? "cycling-regular" : plan.subtype === "Trail run" ? "foot-hiking" : activities[plan.activity].profile;
   const responses = await Promise.allSettled(attempts.map(request => callProvider(profile, request, key)));
   const groups = responses.map(response => response.status === "fulfilled" ? response.value : []);
@@ -415,27 +492,60 @@ export async function generateRoutes(plan: Plan, attempts: Attempt[], key: strin
       return combined ? [combined] : [];
     })
     : groups.flat();
-  if (!candidates.length) {
-    const failed = responses.find(response => response.status === "rejected");
-    if (failed?.status === "rejected") throw failed.reason;
-  }
-  const ranked = candidates.flatMap(candidate => {
+  const rank = () => candidates.flatMap(candidate => {
     if (plan.avoid.some(area => crossesAvoidArea(candidate.points, area))) return [];
     const grid = visitGrid(candidate.points);
     const route = analyze(candidate, plan, grid.repeat);
     return route ? [{ route, grid: grid.visited }] : [];
-  }).sort((a, b) => b.route.score! - a.route.score! || Math.abs(a.route.meters - plan.km * 1000) - Math.abs(b.route.meters - plan.km * 1000));
+  }).sort((a, b) => (b.route.score ?? -1) - (a.route.score ?? -1) || Math.abs(a.route.meters - plan.km * 1000) - Math.abs(b.route.meters - plan.km * 1000));
 
+  let ranked = rank();
+  const viable = ranked.filter(candidate => (candidate.route.score ?? 80) >= 68);
+  const hasDiversity = viable.length >= 2 && viable.slice(1).some(candidate => overlap(viable[0].grid, candidate.grid) < 0.78);
+  const fallback = reserveFallback && !hasDiversity && responses.some(response => response.status === "fulfilled") ? makeFallbackAttempts(plan, attempts) : [];
+  if (fallback.length && reserveFallback?.(fallback.length)) {
+    const next = await Promise.allSettled(fallback.map(attempt => callProvider(profile, attempt, key)));
+    responses.push(...next);
+    candidates.push(...next.flatMap(value => value.status === "fulfilled" ? value.value : []));
+    ranked = rank();
+  }
+  if (!candidates.length) {
+    const failed = responses.find(response => response.status === "rejected");
+    if (failed?.status === "rejected") throw failed.reason;
+  }
   const distinct: typeof ranked = [];
   for (const candidate of ranked) {
     if (!distinct.some(previous => overlap(previous.grid, candidate.grid) >= 0.78)) distinct.push(candidate);
   }
   const routes = distinct.slice(0, 4).map(({ route }) => route);
-  if (routes.length) routes[0].recommendation = "Best overall match";
+  if (routes.length) {
+    routes[0].recommendation = "Best overall match";
+    routes[0].categories = ["Best overall"];
+  }
   const closest = [...routes].sort((a, b) => Math.abs(a.meters - plan.km * 1000) - Math.abs(b.meters - plan.km * 1000))[0];
-  if (closest && !closest.recommendation) closest.recommendation = "Closest distance match";
+  if (closest) {
+    closest.categories = [...closest.categories ?? [], "Closest distance"];
+    closest.recommendation ??= "Closest distance match";
+  }
   const flattest = routes.filter(route => route.ascent !== null).sort((a, b) => a.ascent! - b.ascent!)[0];
-  if (flattest && !flattest.recommendation && routes.every(route => route.ascent !== null)) flattest.recommendation = "Lowest total climb";
+  if (flattest && routes.every(route => route.ascent !== null)) {
+    flattest.categories = [...flattest.categories ?? [], "Lowest climb"];
+    flattest.recommendation ??= "Lowest total climb";
+  }
+  const bySurface = routes.flatMap(route => {
+    const f = route.factors.find(value => ["Surface distribution", "Surface fit"].includes(value.label));
+    return f ? [{ route, score: f.score }] : [];
+  }).sort((a, b) => b.score - a.score);
+  if (routes.length > 1 && routes.every(route => typeof route.maneuvers === "number")) {
+    const [simplest, ...others] = [...routes].sort((a, b) => a.maneuvers! / a.meters - b.maneuvers! / b.meters);
+    if (others.some(route => route.maneuvers! / route.meters > simplest.maneuvers! / simplest.meters)) {
+      simplest.categories = [...simplest.categories ?? [], "Fewest maneuvers per distance"];
+    }
+  }
+  if (bySurface.length > 1 && bySurface[0].score > bySurface.at(-1)!.score) {
+    const route = bySurface[0].route;
+    route.categories = [...route.categories ?? [], "Best surface match"];
+  }
   if (responses.some(response => response.status === "rejected")) {
     for (const route of routes) route.limitations.push("The routing provider could not evaluate every alternative.");
   }

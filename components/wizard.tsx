@@ -18,8 +18,8 @@ export const steps = [
 ] as const;
 
 export type PickKind = "start" | "end" | "waypoint" | "avoid";
-type FieldsProps = {
-  plan: Plan; update: (patch: Partial<Plan>) => void; units: Units;
+export type FieldsProps = {
+  plan: Plan; update: (patch: Partial<Plan>) => void; units: Units; onActivity?: (activity: Activity) => void;
   starts: Place[]; recentPlaces: Place[]; onStart: (place: Place) => void;
   onSaveStart: () => void; onLocate: () => void;
   pick: PickKind | null; onPick: (kind: PickKind) => void;
@@ -60,7 +60,7 @@ export function PlanFields({ step, ...props }: FieldsProps & { step: number }) {
   const max = plan.shape === "point" ? 200 : 100;
   switch (step) {
     case 0:
-      return <div className="field-stack"><ActivityChoices selected={plan.activity} onChange={activity => update(changeActivity(plan, activity))}/>
+      return <div className="field-stack"><ActivityChoices selected={plan.activity} onChange={props.onActivity ?? (activity => update(changeActivity(plan, activity)))}/>
         <label className="field"><span>Activity type</span><select value={plan.subtype} onChange={event => update({ subtype: event.target.value })}>{activities[plan.activity].types.map(type => <option key={type}>{type}</option>)}</select></label>
       </div>;
     case 1:
@@ -131,14 +131,22 @@ export function Wizard({ step, setStep, generate, busy, edit, ...props }: Fields
 }) {
   const { plan, units } = props;
   const [error, setError] = useState("");
+  const terrainQuestion = {
+    run: "Choose the surfaces you want for this run. For a specific workout section, open the workout builder.",
+    walk: "Pick walking surfaces, parks, or waterfronts. Confirm accessibility with a trusted local source.",
+    hike: "Choose terrain and viewpoints. Trail difficulty is shown only where it is tagged.",
+    road: "Choose road surfaces. For a minimum share of mapped cycling paths, use Advanced Builder.",
+    gravel: "Choose gravel, pavement, or a mix. Untagged surfaces are listed as unknown.",
+    mtb: "Choose your preferred trail surfaces. Check technical ratings and current access before riding.",
+  };
   const sections = [
     activities[plan.activity].label + " · " + plan.subtype,
     plan.start.label,
-    `${formatDistance(plan.km * 1000, units)} · ±${plan.tolerance}% tolerance${plan.strictDistance ? " · required" : ""}`,
+    `${formatDistance(plan.km * 1000, units)} · ±${plan.tolerance}% tolerance${plan.priorities?.distance === "required" || (plan.priorities?.distance === undefined && plan.strictDistance) ? " · required" : ""}`,
     [shapes[plan.shape], plan.shape === "point" && plan.end?.label, plan.waypoints.length > 0 && `${plan.waypoints.length} waypoint(s)`, plan.avoid.length > 0 && `${plan.avoid.length} avoid area(s)`].filter(Boolean).join(" · "),
     [...plan.surface, ...plan.environment].join(", ") || "Any surface or surroundings",
     [plan.hill, plan.maxGrade !== undefined && `up to ${plan.maxGrade}% grade`, (plan.strictGain || plan.strictGrade) && "required limit"].filter(Boolean).join(" · "),
-    plan.quality.join(", ") || "No extra preferences",
+    [...plan.quality, ...(plan.workout ? [`${plan.workout.parts.length} workout components`] : []), ...Object.entries(plan.priorities ?? {}).filter(([, value]) => value === "required" || (typeof value === "object" && value.level === "required")).map(([key]) => `Required ${key}`)].join(", ") || "No extra preferences",
   ];
   const next = () => {
     const checked = planSchema.safeParse(plan);
@@ -157,7 +165,7 @@ export function Wizard({ step, setStep, generate, busy, edit, ...props }: Fields
   return <div className="wizard">
     <div className="wizard-top"><div className="eyebrow">{edit ? "Route editor" : "Route planner"}</div><span>{step + 1} / {steps.length}</span></div>
     <div className="progress-steps" aria-label="Planning steps">{steps.map((item, index) => <button type="button" key={item.name} className={index <= step ? "reached" : ""} aria-current={index === step ? "step" : undefined} aria-label={item.name} title={item.name} onClick={() => { setError(""); setStep(index); }}/>)}</div>
-    <h1>{steps[step].title}</h1><p className="muted intro">{steps[step].sub}</p>
+    <h1>{steps[step].title}</h1><p className="muted intro">{step === 4 ? terrainQuestion[plan.activity] : steps[step].sub}</p>
     {step === 7 ? <div className="review-list">{sections.map((value, index) => <button type="button" key={index} onClick={() => { setError(""); setStep(index); }}><span><strong>{steps[index].name}</strong><small>{value}</small></span><span className="text-link">Edit</span></button>)}</div> : <PlanFields key={step} step={step} {...props}/>}
     {error && <p className="inline-error" role="alert">{error}</p>}
     <div className="wizard-actions">

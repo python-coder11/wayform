@@ -1,4 +1,4 @@
-import { crowDistance, defaultPlan, positionSchema, type Geometry, type Point, type Route } from "./model";
+import { activities, crowDistance, defaultPlan, positionSchema, type Geometry, type Point, type Route } from "./model";
 
 export const GPX_MAX_BYTES = 2_500_000;
 
@@ -9,9 +9,10 @@ function xml(value: string) {
 
 export function exportGpx(route: Route) {
   const name = xml(route.name);
+  const activity = route.source === "openrouteservice" ? `\n    <type>${xml(activities[route.plan.activity].label)}</type>` : "";
   const segments = route.geometry.map(segment => `    <trkseg>\n${segment.map(([lon, lat, elevation]) =>
     `      <trkpt lat="${lat}" lon="${lon}">${elevation === undefined ? "" : `<ele>${elevation}</ele>`}</trkpt>`).join("\n")}\n    </trkseg>`).join("\n");
-  return `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="Wayform" xmlns="http://www.topografix.com/GPX/1/1">\n  <metadata><name>${name}</name></metadata>\n  <trk>\n    <name>${name}</name>\n${segments}\n  </trk>\n</gpx>\n`;
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="Wayform" xmlns="http://www.topografix.com/GPX/1/1">\n  <metadata><name>${name}</name></metadata>\n  <trk>\n    <name>${name}</name>${activity}\n${segments}\n  </trk>\n</gpx>\n`;
 }
 
 function elements(parent: Element, name: string) {
