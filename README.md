@@ -1,6 +1,6 @@
 # Wayform
 
-Wayform plans real running, walking, hiking, road, gravel, and mountain-bike routes. Choose a starting point, set preferences, compare routed options, and export a GPX track. The full product specification is in [PRODUCT_SPEC.md](PRODUCT_SPEC.md).
+Wayform plans real running, walking, hiking, road, gravel, and mountain-bike routes. Choose a starting point, set preferences, compare routed options, and export a GPX track. The original product specification is in [PRODUCT_SPEC.md](PRODUCT_SPEC.md). See [Stage 2](STAGE_2.md) for the current planning modes, scoring methodology, map layers, and integration limits.
 
 ## Start locally
 
@@ -54,7 +54,7 @@ OpenFreeMap provides a hosted vector basemap with attribution and no token. A pu
 
 ## Routing and scoring
 
-- Each plan makes up to four provider requests. Native loop seeds vary length and intermediate point count. Loops with waypoints or a preferred direction use network-routed control points. Out-and-back requests route both legs through the provider, and point-to-point routing uses provider alternatives where eligible. Figure eights combine two already-routed lobes when they join and have little overlap.
+- Each plan starts with up to four provider requests and may use two more bounded attempts when the first set is weak. Native loop seeds vary length and intermediate point count. Loops with waypoints or a preferred direction use network-routed control points. Out-and-back requests route both legs through the provider, and point-to-point routing uses provider alternatives where eligible. Figure eights combine two already-routed lobes when they join and have little overlap.
 - Wayform verifies that the route starts and ends as expected, includes required waypoints within the snap tolerance, and stays clear of avoid areas. It excludes provider-flagged access restrictions, construction ways reported by the provider, skipped segments, and unsuitable return shapes. Mandatory distance, elevation gain, and gradient settings filter candidates before ranking. A route is excluded if a required elevation metric cannot be measured.
 - Distance and profile-based estimates come from the provider where applicable. Running and casual cycling use pace-based estimates. The elevation profile plots the reported samples, and total ascent/descent use provider totals when supplied or the cumulative change across complete samples.
 - The match score is a weighted average of measured factors. Distance has a weight of 4, and selected surface materials and custom elevation can carry up to 4 each. Initial direction, waypoints, navigation simplicity, and repetition contribute when relevant. Surface confidence adjusts for incomplete classification. Unavailable factors are listed separately and omitted from the score. The match is relative to the user’s plan, and confidence describes data coverage.
@@ -90,11 +90,11 @@ node --import tsx --input-type=module -e '
 '
 ```
 
-Automated tests cover request validation, candidate selection, access and construction exclusions, distance and elevation constraints, missing data, rate limits, GPX, mobile navigation, the local library, comparison, and editing. Provider response fixtures exercise success and failure paths. The production build and start were verified locally with live OpenFreeMap tiles and live Photon place search. The environment had no routing key, so a successful authenticated route and a physical iPhone or Garmin transfer remain to be verified.
+Automated tests cover request validation, candidate selection, access and construction exclusions, distance and elevation constraints, missing data, rate limits, GPX, mobile navigation, the local library, comparison, and editing. Provider response fixtures exercise success and failure paths. The production build and start were verified locally with live OpenFreeMap tiles and live Photon place search. Production has a live routing key. Physical iPhone testing and transfer to a Garmin watch remain to be verified.
 
 ## Known limitations and next priorities
 
 - Coverage, snapping, and available alternatives depend on the provider’s routing graph. The app cannot guarantee a route is open, safe, or accessible. Check current conditions and access before heading out.
-- Hosted routing data cannot reliably confirm scenery, parks along the route, sidewalks, lighting, actual traffic, shade, amenities, popularity, or current trail closures. The app exposes these gaps. Weather needs a configured weather integration and is omitted in this release.
+- Hosted routing data cannot reliably confirm scenery, parks along the route, sidewalks, lighting, actual traffic, shade, amenities, popularity, or current trail closures. The app exposes these gaps. US National Weather Service hourly forecasts are available for planned start times in supported areas.
 - Figure-eight generation is best effort and supports no extra waypoints. Reversing is offered for generated point-to-point routes and recalculates through the provider. Imported tracks retain separate GPX segments. Waypoint-only GPX files need to be exported as full tracks before import.
 - Garmin integration uses manual GPX import through the steps under **Profile → Devices**. Future work includes optional official Courses API access, stronger environment data coverage, and field-testing with activity profiles, iPhone Safari, and compatible watches.

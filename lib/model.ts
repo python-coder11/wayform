@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 export const activities = {
-  run: { label: "Running", short: "Run", profile: "foot-walking", kmh: 9, distance: 6, types: ["Easy run", "Recovery run", "Steady run", "Tempo route", "Interval workout route", "Long run", "Trail run", "General run"] },
+  run: { label: "Running", short: "Run", profile: "foot-walking", kmh: 9, distance: 6, types: ["Easy run", "Recovery run", "Steady run", "Tempo route", "Progression run", "Interval workout route", "Hill workout", "Long run", "Trail run", "General run"] },
   walk: { label: "Walking", short: "Walk", profile: "foot-walking", kmh: 4.7, distance: 4, types: ["Casual walk", "Scenic walk", "Urban exploration", "Nature walk"] },
   hike: { label: "Hiking", short: "Hike", profile: "foot-hiking", kmh: 3.8, distance: 10, types: ["Short hike", "Day hike", "Scenic hike", "General hike"] },
   road: { label: "Road cycling", short: "Road", profile: "cycling-road", kmh: 23, distance: 30, types: ["Road cycling", "Casual cycling"] },
@@ -15,6 +15,11 @@ export const environments = ["Parks and green spaces", "Waterfronts", "Wooded ar
 export const hills = ["As flat as possible", "Mostly flat", "Rolling terrain", "Hilly terrain", "Sustained climbs", "Custom gain range"] as const;
 export const qualities = ["Scenic surroundings", "Minimal road crossings", "Lower traffic exposure", "Continuous paths", "Fewer interruptions", "Minimal repetition", "Exploring unfamiliar areas", "Known amenities", "Shade", "Lighting", "Simpler navigation", "Popular paths"] as const;
 
+export const importanceLevels = ["none", "preferred", "required"] as const;
+export const workoutKinds = ["Warm-up", "Workout", "Recovery", "Cooldown"] as const;
+export const surfaceGroups = ["paved", "unpaved"] as const;
+export const corridorGroups = ["quiet streets", "cycling paths", "trails", "pedestrian paths"] as const;
+const preference = z.enum(importanceLevels);
 const finite = z.number().finite();
 export const positionSchema = z.tuple([finite.min(-180).max(180), finite.min(-90).max(90)]);
 export const placeSchema = z.object({ label: z.string().trim().min(1).max(180), coordinates: positionSchema });
@@ -46,6 +51,26 @@ export const planSchema = z.object({
   strictDistance: z.boolean(),
   strictGain: z.boolean(),
   strictGrade: z.boolean(),
+  priorities: z.object({
+    distance: preference.optional(),
+    elevation: preference.optional(),
+    gradient: preference.optional(),
+    surface: z.object({
+      level: preference, group: z.enum(surfaceGroups), percent: finite.min(1).max(100),
+    }).optional(),
+    repeat: z.object({ level: preference, percent: finite.min(0).max(100) }).optional(),
+    corridor: z.object({ level: preference, group: z.enum(corridorGroups), percent: finite.min(1).max(100) }).optional(),
+    navigation: preference.optional(),
+    accessibility: preference.optional(),
+  }).optional(),
+  workout: z.object({
+    kmh: finite.min(1).max(35).optional(),
+    parts: z.array(z.object({
+      kind: z.enum(workoutKinds), amount: finite.min(0.01).max(180), unit: z.enum(["km", "min"]),
+      goal: z.enum(["continuity", "steady surface", "climb"]).optional(),
+    })).min(1).max(12),
+  }).optional(),
+  variation: z.number().int().min(0).max(99).optional(),
 }).superRefine((plan, ctx) => {
   const issue = (path: string, message: string) => ctx.addIssue({ code: "custom", path: [path], message });
   if (!(activities[plan.activity].types as readonly string[]).includes(plan.subtype)) issue("subtype", "Choose a subtype for this activity.");
@@ -58,6 +83,15 @@ export const planSchema = z.object({
   if (plan.strictGain && (plan.hill !== "Custom gain range" || (plan.minGain === undefined && plan.maxGain === undefined))) issue("strictGain", "Set a custom gain range before requiring it.");
   if (plan.strictGrade && plan.maxGrade === undefined) issue("maxGrade", "Enter a maximum gradient before requiring it.");
   if (plan.shape === "eight" && plan.waypoints.length) issue("waypoints", "Figure-eight generation supports a shared start and two lobes without extra waypoints.");
+  if (plan.priorities?.accessibility === "required") issue("priorities", "The routing source cannot verify accessibility. Choose an accessible route from a trusted local source, or remove the requirement.");
+  if (plan.priorities?.navigation === "required") issue("priorities", "Set a measurable constraint such as maximum repetition to make it required. Navigation simplicity is an estimate.");
+  if (plan.priorities?.gradient === "required" && plan.maxGrade === undefined) issue("maxGrade", "Enter a maximum gradient to make it required.");
+  if (plan.priorities?.elevation === "required" && (plan.hill !== "Custom gain range" || (plan.minGain === undefined && plan.maxGain === undefined))) issue("hill", "Set a custom gain range to make it required.");
+  if (plan.workout) {
+    if (plan.workout.parts.some(part => part.unit === "min") && plan.workout.kmh === undefined) issue("workout", "Enter your own planning speed to convert workout minutes to distance.");
+    const total = plan.workout.parts.reduce((sum, part) => sum + (part.unit === "km" ? part.amount : part.amount * (plan.workout!.kmh ?? 0) / 60), 0);
+    if (total > maxKm) issue("workout", "The workout components exceed the maximum route distance. Increase the route distance or revise the components.");
+  }
   if (plan.shape !== "point" && plan.km > 100) issue("km", "Choose 100 km or less for automatic routes.");
 });
 
@@ -72,7 +106,13 @@ export type Point = [number, number] | [number, number, number];
 export type Geometry = Point[][];
 
 export type Surface = { name: string; meters: number };
-export type Factor = { label: string; score: number; weight: number; detail: string };
+export type Workout = NonNullable<Plan["workout"]>;
+export type IndexedSection = { from: number; to: number; label: string };
+export type WorkoutSection = {
+  kind: typeof workoutKinds[number]; geometry: Point[]; meters: number; gain: number | null; loss: number | null;
+  surface: string | null; maneuvers: number | null; suitability: number | null; goal?: Workout["parts"][number]["goal"];
+};
+export type Factor = { label: string; score: number; weight: number; detail: string; evidence?: "measured" | "estimated" };
 export type Route = {
   id: string;
   name: string;
@@ -92,6 +132,14 @@ export type Route = {
   factors: Factor[];
   limitations: string[];
   recommendation?: string;
+  repeatPercent?: number;
+  maneuvers?: number | null;
+  surfaceSections?: IndexedSection[];
+  trailDifficulty?: { scale: string; level: string }[];
+  workoutSections?: WorkoutSection[];
+  dataConfidence?: number;
+  categories?: string[];
+  memory?: { favorite?: boolean; collection?: string; notes?: string; completed?: boolean; rating?: number; ratedAt?: string };
 };
 export const boulder: Place = { label: "Boulder, Colorado", coordinates: [-105.27055, 40.015] };
 export const defaultPlan: Plan = {
@@ -102,7 +150,7 @@ export const defaultPlan: Plan = {
 
 export function changeActivity(plan: Plan, activity: Activity): Plan {
   const info = activities[activity];
-  return { ...plan, activity, subtype: info.types[0], km: info.distance, minKm: undefined, maxKm: undefined };
+  return { ...plan, activity, subtype: info.types[0], km: info.distance, minKm: undefined, maxKm: undefined, workout: undefined };
 }
 
 export const templates: { name: string; description: string; activity: Activity; subtype: string; km: number; hill?: Plan["hill"]; surface?: Plan["surface"]; environment?: Plan["environment"]; shape?: Plan["shape"]; quality?: Plan["quality"] }[] = [

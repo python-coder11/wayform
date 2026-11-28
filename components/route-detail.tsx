@@ -4,6 +4,7 @@ import { useMemo } from "react";
 import { Area, AreaChart, CartesianGrid, Tooltip, XAxis, YAxis, ResponsiveContainer } from "recharts";
 import { ArrowDownRight, ArrowLeftRight, ArrowUpRight, Bookmark, Check, Clock3, Copy, Download, Flag, Info, MapPin, Pencil, Route as RouteIcon, Share2, SlidersHorizontal } from "lucide-react";
 import { activities, elevationSamples, formatDistance, formatHeight, formatTime, inUnits, shapes, type Point, type Route, type Units } from "@/lib/model";
+import { workoutColors } from "@/lib/route-intelligence";
 import { activityIcons } from "./icons";
 
 export function RouteStats({ route, units }: { route: Route; units: Units }) {
@@ -16,7 +17,7 @@ export function RouteStats({ route, units }: { route: Route; units: Units }) {
   return <dl className="route-stats">{stats.map(([label, value, Icon]) => <div key={label}><dt><Icon size={15}/>{label}</dt><dd>{value}</dd></div>)}</dl>;
 }
 
-function ElevationChart({ route, units, onHover }: { route: Route; units: Units; onHover: (point: Point | null) => void }) {
+function ElevationChart({ route, units, onHover, color }: { route: Route; units: Units; onHover: (point: Point | null) => void; color?: string }) {
   const data = useMemo(() => {
     let offset = 0;
     return route.geometry.flatMap(segment => {
@@ -46,7 +47,7 @@ function ElevationChart({ route, units, onHover }: { route: Route; units: Units;
         <XAxis type="number" dataKey="distance" domain={[0, "dataMax"]} tickFormatter={value => `${Number(value).toFixed(1)} ${units}`} tick={{ fontSize: 10, fill: "var(--soft)" }} axisLine={false} tickLine={false} minTickGap={30}/>
         <YAxis domain={["auto", "auto"]} tickFormatter={value => Math.round(value).toString()} tick={{ fontSize: 10, fill: "var(--soft)" }} axisLine={false} tickLine={false} width={48}/>
         <Tooltip labelFormatter={value => `${Number(value).toFixed(1)} ${units}`} formatter={value => typeof value === "number" ? [`${Math.round(value)} ${unit}`, "Elevation"] : ["Unknown", "Elevation"]}/>
-        <Area type="linear" dataKey="elevation" stroke="var(--map-route)" strokeWidth={2} fill="var(--map-fill)" isAnimationActive={false}/>
+        <Area type="linear" dataKey="elevation" stroke={color ?? "var(--map-route)"} strokeWidth={2} fill="var(--map-fill)" isAnimationActive={false}/>
       </AreaChart>
     </ResponsiveContainer>
   </div>;
@@ -97,9 +98,17 @@ export function RouteDetail({ route, units, saved, onHover, actions }: {
       <div><Flag size={17}/><span><small>Finish</small>{route.shape === "point" || route.shape === "import" ? route.plan.end?.label || route.plan.start.label : route.plan.start.label}</span></div>
     </div>
     <section className="detail-section"><h2>Elevation profile</h2><ElevationChart route={route} units={units} onHover={onHover}/></section>
+    {route.workoutSections?.length ? <section className="detail-section"><h2>Workout segments</h2><p className="muted">Select Workout in the map visualization menu to match these colors. Road crossings and stops are unverified.</p>
+      {route.workoutSections.map((part, index) => <details className="stage-disclosure" key={index}><summary><i className="segment-dot" style={{background: workoutColors[part.kind]}}/>{part.kind} · {formatDistance(part.meters, units)}</summary><div className="field-stack">
+        <p className="muted">Gain {formatHeight(part.gain, units)} · Loss {formatHeight(part.loss, units)} · {part.surface ?? "Surface unknown"}</p>
+        <p className="muted">{part.maneuvers === null ? "Navigation maneuvers unknown" : `${part.maneuvers} navigation maneuver(s)`}{part.goal ? ` · ${part.goal} suitability ${part.suitability === null ? "unknown" : `${part.suitability}% (estimated)`}` : ""}</p>
+        <ElevationChart route={{...route, geometry: [part.geometry]}} units={units} onHover={onHover} color={workoutColors[part.kind]}/>
+      </div></details>)}
+    </section> : null}
     <section className="detail-section"><h2>Surface breakdown</h2><SurfaceBreakdown route={route} units={units}/></section>
-    {route.factors.length > 0 && <section className="detail-section"><h2>Why this route</h2><p className="muted">Data confidence is {route.confidence}. The match weights the measured factors below.</p><ul className="factor-list">{route.factors.map(factor => <li key={factor.label}><div><strong>{factor.label}</strong><small>{factor.detail}</small></div><span>{factor.score}%</span></li>)}</ul></section>}
+    {route.factors.length > 0 && <section className="detail-section"><h2>Why this route</h2><p className="muted">Data confidence is {route.dataConfidence === undefined ? route.confidence : `${route.dataConfidence}% (${route.confidence})`}. The match weights the measured factors below.</p><ul className="factor-list">{route.factors.map(factor => <li key={factor.label}><div><strong>{factor.label}</strong><small>{factor.evidence === "estimated" ? "Estimate · " : factor.evidence === "measured" ? "Mapped · " : ""}{factor.detail}</small></div><span>{factor.score}%</span></li>)}</ul></section>}
     <section className="detail-section"><h2>Conditions and data</h2><div className="notice"><Info size={18}/><div>Check local conditions, closures, and public access before setting out. Routing data can be out of date.</div></div>
+      {!!route.trailDifficulty?.length && <p className="muted">{route.trailDifficulty[0].scale} tags along some sections: {route.trailDifficulty.map(item => item.level).join(", ")}. Untagged sections are unverified.</p>}
       {route.transportEstimate && <p className="muted">Time estimate uses {route.transportEstimate}. It excludes stops.</p>}
       {route.limitations.length > 0 && <ul className="limitations">{route.limitations.map((limit, index) => <li key={index}>{limit}</li>)}</ul>}
     </section>
