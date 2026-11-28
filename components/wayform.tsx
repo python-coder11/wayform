@@ -542,7 +542,7 @@ export default function Wayform() {
         <RouteMap center={mapCenter} routes={displayedRoutes} active={active?.id ?? null} waypoints={mapPlan?.waypoints ?? noPlaces} avoid={mapPlan?.avoid ?? noAreas}
           finish={mapPlan?.shape === "point" ? mapPlan.end : null} highlight={highlight} style={data.mapStyle} units={data.units}
           onStyle={mapStyle => patch({ mapStyle })} onRoute={id => { const route = results.find(value => value.id === id); if (view === "results" && route) { setActive(route); setHighlight(null); } }}
-          onLocate={view === "results" || view === "detail" ? () => { navigate("explore"); locate(); } : locate}
+          onLocate={displayedRoutes.length ? () => setFocus(value => value + 1) : locate}
           features={view === "explore" ? featureList : undefined} selectedFeature={feature?.id} onFeature={id => setFeature(featureList.find(item => item.id === id) ?? null)}
           onMapCenter={view === "explore" ? (point, features) => { setMapCenterPoint(point); setTileFeatures(features); } : undefined}
           onPick={pick ? pickPlace : null} pickLabel={pick ? pickLabels[pick] : ""} onCancelPick={() => setPick(null)} focus={focus}/>

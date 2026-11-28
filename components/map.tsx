@@ -342,7 +342,7 @@ export default function RouteMap(props: MapProps) {
   return <div className={`map-frame ${full ? "map-full" : ""}`}>
     <div ref={node} className="map-canvas" aria-label="Interactive geographic map" />
     {status !== "error" && <div className="map-buttons">
-      <button type="button" className="icon-button" aria-label="Use my location" title="Use my location" onClick={props.onLocate}><Crosshair size={18}/></button>
+      <button type="button" className="icon-button" aria-label={props.routes.length ? "Fit route to map" : "Use my location"} title={props.routes.length ? "Fit route to map" : "Use my location"} onClick={props.onLocate}><Crosshair size={18}/></button>
       <button type="button" className="icon-button" aria-label="Map styles" title="Map styles" aria-expanded={layers} onClick={() => setLayers(!layers)}><Layers3 size={18}/></button>
       <button type="button" className="icon-button" aria-label={full ? "Exit fullscreen map" : "Fullscreen map"} title={full ? "Exit fullscreen" : "Fullscreen"} onClick={() => setFull(!full)}>{full ? <Minimize size={17}/> : <Maximize size={17}/>}</button>
       <div className="zoom-buttons"><button type="button" className="icon-button" aria-label="Zoom in" onClick={() => instance.current?.zoomIn()}><Plus size={18}/></button><button type="button" className="icon-button" aria-label="Zoom out" onClick={() => instance.current?.zoomOut()}><Minus size={18}/></button></div>
