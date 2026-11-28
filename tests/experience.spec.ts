@@ -101,7 +101,7 @@ test("map picking zooms in before committing a start and keeps it in the planner
   await page.waitForTimeout(500);
   await expect(page.getByText("Zoom in to pick a point", {exact:true})).toBeVisible();
   await select();
-  await expect(page.getByText("Choose a start", {exact:true})).toBeVisible();
+  await expect(page.locator(".map-pick").getByText("Choose a start", {exact:true})).toBeVisible();
   await select();
   await expect(page.getByRole("heading", {name:"How are you getting out?"})).toBeVisible();
   await expect(page.locator(".workbench-start")).toHaveText(/-?\d+\.\d+, -?\d+\.\d+/);
