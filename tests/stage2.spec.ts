@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
-import { defaultPlan, type Route } from "../lib/model";
+import { type Route } from "../lib/model";
+import { chooseStart, defaultPlan } from "./fixtures";
 
 const route = (id: string, name: string, km: number): Route => ({
   id, name, source: "openrouteservice", created: new Date().toISOString(), shape: "loop",
@@ -17,19 +18,21 @@ test("quick generate and advanced language preview use one route request flow", 
     await intercepted.fulfill({ json: { routes: [route("first", "Quick loop", 6), route("second", "Ridge loop", 7)] } });
   });
   await page.goto("/");
-  await page.getByRole("button", { name: "Quick generate", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "Quick Generate" })).toBeVisible();
-  await page.getByRole("button", { name: "Duration", exact: true }).click();
-  await expect(page.getByRole("spinbutton", { name: "Estimated minutes" })).toHaveValue("40");
+  await chooseStart(page);
+  await page.getByRole("button", { name: "Quick plan" }).click();
+  await expect(page.getByRole("heading", { name: "Give it a shape." })).toBeVisible();
+  await page.getByRole("button", { name: "Plan by duration", exact: true }).click();
+  await expect(page.getByRole("spinbutton", { name: "Estimated duration" })).toHaveValue("40");
+  await page.getByRole("button", { name: "More options", exact: true }).click();
   await page.getByText("Describe your route", { exact: true }).click();
   await page.getByRole("textbox", { name: "Route request" }).fill("A seven-mile loop with mostly paved paths and minimal elevation");
   await page.getByRole("button", { name: "Interpret request", exact: true }).click();
   await expect(page.getByText("Prefer 70% paved", { exact: true })).toBeVisible();
   expect(requests).toHaveLength(0);
   await page.getByRole("button", { name: "Use these preferences", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "Advanced Builder" })).toBeVisible();
-  await page.getByRole("button", { name: "Generate routes", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "Choose your route." })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Make it yours." })).toBeVisible();
+  await page.getByRole("button", { name: "Find routes", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Choose a route" })).toBeVisible();
   expect(requests).toHaveLength(1);
   expect(requests[0]).toMatchObject({ km: 11.265, shape: "loop", priorities: { surface: { group: "paved", level: "preferred" } } });
 });
@@ -43,8 +46,9 @@ test("comparison, failed refinement, undo and redo preserve the original route",
     await intercepted.fulfill({ json: { routes, suggestions: routes.length ? undefined : ["Try a different start."] } });
   });
   await page.goto("/");
-  await page.getByRole("button", { name: "Quick generate", exact: true }).click();
-  await page.getByRole("button", { name: "Generate routes", exact: true }).click();
+  await chooseStart(page);
+  await page.getByRole("button", { name: "Quick plan" }).click();
+  await page.getByRole("button", { name: "Find routes", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Original loop" })).toBeVisible();
   await page.getByText("Compare side by side", { exact: true }).click();
   await expect(page.getByRole("table")).toBeVisible();

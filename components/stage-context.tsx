@@ -33,7 +33,7 @@ function useRequest() {
 }
 
 export function ExploreFeatures({ area, features, fallback, select, current, loadFeatures, planVia }: {
-  area: Position; features: ExploreFeature[]; fallback: ExploreFeature[]; select: (point: ExploreFeature) => void; current: ExploreFeature | null;
+  area: Position | null; features: ExploreFeature[]; fallback: ExploreFeature[]; select: (point: ExploreFeature) => void; current: ExploreFeature | null;
   loadFeatures: (features: ExploreFeature[]) => void; planVia: (place: Place) => void;
 }) {
   const [kind, setKind] = useState("all");
@@ -43,7 +43,8 @@ export function ExploreFeatures({ area, features, fallback, select, current, loa
   const { load, busy, error } = useRequest();
   const options = features.filter(feature => kind === "all" || feature.kind === kind);
   return <section className="field-stack explore-features"><div><h2>Explore nearby features</h2><p className="muted">Search around the center of your map. Results depend on OpenStreetMap coverage.</p></div>
-    <div className="button-row wrap"><button type="button" className="button secondary" disabled={busy} onClick={() => {
+    <div className="button-row wrap"><button type="button" className="button secondary" disabled={busy || !area} onClick={() => {
+      if (!area) return;
       setSearched(false);
       if (fallback.length) {
         loadFeatures(fallback); setUsedTiles(true); setAsOf(null); setSearched(true);

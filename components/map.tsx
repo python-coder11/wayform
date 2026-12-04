@@ -3,12 +3,15 @@
 import { useEffect, useRef, useState } from "react";
 import maplibregl, { type GeoJSONSource, type Map as MapInstance } from "maplibre-gl";
 import type { FeatureCollection, Geometry as GeoGeometry } from "geojson";
-import { Crosshair, Layers3, Maximize, Minimize, Minus, Plus } from "lucide-react";
+import { Crosshair, Layers3, Maximize, Minimize, Minus, Plus, X } from "lucide-react";
 import { crowDistance, destination, elevationSamples, KM_PER_MILE, type Place, type Point, type Position, type Route, type Units } from "@/lib/model";
 import type { MapStyle } from "@/lib/storage";
 import { mapModes, routeColors, routeSpans, type RouteMode } from "@/lib/map-visuals";
 import type { ExploreFeature } from "@/lib/explore";
 import { mappedFeatures } from "@/lib/tile-explore";
+
+const worldCenter: Position = [0, 17];
+const worldZoom = 0.55;
 
 const styles: Partial<Record<MapStyle, string>> & { outdoors: string } = {
   outdoors: "https://tiles.openfreemap.org/styles/liberty",
@@ -18,7 +21,7 @@ const styles: Partial<Record<MapStyle, string>> & { outdoors: string } = {
   ...(process.env.NEXT_PUBLIC_SATELLITE_STYLE_URL ? { satellite: process.env.NEXT_PUBLIC_SATELLITE_STYLE_URL } : {}),
 };
 export type MapProps = {
-  center: Place;
+  center: Place | null;
   routes: Route[];
   active: string | null;
   waypoints: Place[];
@@ -32,6 +35,7 @@ export type MapProps = {
   onLocate: () => void;
   onPick: ((point: Position) => void) | null;
   pickLabel: string;
+  onCancelPick: () => void;
   focus: number;
   features?: ExploreFeature[];
   selectedFeature?: string | null;
@@ -70,9 +74,9 @@ function overlays(map: MapInstance) {
   map.addLayer({ id: "avoid-fill", type: "fill", source: "zones", paint: { "fill-color": "#c26e51", "fill-opacity": 0.22 } });
   map.addLayer({ id: "avoid-edge", type: "line", source: "zones", paint: { "line-color": "#ae5139", "line-width": 2, "line-dasharray": [2, 2] } });
   map.addLayer({ id: "route-outline", type: "line", source: "routes", layout: { "line-cap": "round", "line-join": "round" },
-    paint: { "line-width": ["case", ["get", "active"], 10, 7], "line-color": ["case", ["get", "active"], "#f9fbed", "#ffffff"], "line-opacity": 0.95 } });
+    paint: { "line-width": ["case", ["get", "active"], 12, 7], "line-color": ["case", ["get", "active"], "#fffef4", "#ffffff"], "line-opacity": 0.92 } });
   map.addLayer({ id: "route-lines", type: "line", source: "routes", layout: { "line-cap": "round", "line-join": "round" },
-    paint: { "line-width": ["case", ["get", "active"], 6, 4], "line-color": ["get", "color"], "line-opacity": ["case", ["get", "active"], 1, 0.74] } });
+    paint: { "line-width": ["case", ["get", "active"], 7, 4], "line-color": ["get", "color"], "line-opacity": ["case", ["get", "active"], 1, 0.67] } });
   map.addLayer({ id: "route-visuals-line", type: "line", source: "route-visuals", layout: { "line-cap": "round", "line-join": "round" },
     paint: { "line-width": ["interpolate", ["linear"], ["zoom"], 8, 4, 15, 7], "line-color": ["get", "color"], "line-opacity": 0.98 } });
   map.addLayer({ id: "explore-dots", type: "circle", source: "features", paint: {
@@ -93,7 +97,7 @@ function overlays(map: MapInstance) {
   } });
   map.addLayer({ id: "place-core", type: "circle", source: "markers", paint: {
     "circle-radius": ["case", ["==", ["get", "kind"], "start"], 8, 7],
-    "circle-color": ["match", ["get", "kind"], "finish", "#b85b3b", "waypoint", "#cba246", "#2b6045"],
+    "circle-color": ["match", ["get", "kind"], "finish", "#b24832", "waypoint", "#ce952c", "#008579"],
     "circle-stroke-color": "#ffffff", "circle-stroke-width": 2.5,
   } });
   map.addLayer({ id: "profile-marker", type: "circle", source: "highlight", paint: { "circle-radius": 7, "circle-color": "#e4f28b", "circle-stroke-width": 3, "circle-stroke-color": "#285d43" } });
@@ -123,11 +127,11 @@ function update(map: MapInstance, props: MapProps, mode: RouteMode) {
     type: "Feature", properties: { id: feature.id, kind: feature.kind, selected: feature.id === props.selectedFeature },
     geometry: { type: "Point", coordinates: feature.place.coordinates },
   })));
-  const start = active?.geometry[0]?.[0] ?? props.center.coordinates;
+  const start = active?.geometry[0]?.[0] ?? props.center?.coordinates;
   const finish = active?.geometry.at(-1)?.at(-1) ?? props.finish?.coordinates;
   setData(map, "markers", [
-    marker(start, { kind: "start" }),
-    ...(finish && crowDistance(start, finish) > 25 ? [marker(finish, { kind: "finish" })] : []),
+    ...(start ? [marker(start, { kind: "start" })] : []),
+    ...(finish && (!start || crowDistance(start, finish) > 25) ? [marker(finish, { kind: "finish" })] : []),
     ...props.waypoints.map(point => marker(point.coordinates, { kind: "waypoint", label: point.label })),
   ]);
   setData(map, "zones", props.avoid.map(({ place, radius }) => {
@@ -158,6 +162,7 @@ export default function RouteMap(props: MapProps) {
   const scaleControl = useRef<maplibregl.ScaleControl | null>(null);
   const currentStyle = useRef(props.style);
   const [status, setStatus] = useState("loading");
+  const [zoom, setZoom] = useState(props.center ? 12.1 : worldZoom);
   const [full, setFull] = useState(false);
   const [layers, setLayers] = useState(false);
   const [retry, setRetry] = useState(0);
@@ -183,8 +188,8 @@ export default function RouteMap(props: MapProps) {
     let failed = false;
     try {
       map = new maplibregl.Map({
-        container: node.current, style: styles[latest.current.style] ?? styles.outdoors, center: latest.current.center.coordinates,
-        zoom: 12.1, minZoom: 2, maxZoom: 19, attributionControl: false, maxPitch: 0, dragRotate: false,
+        container: node.current, style: styles[latest.current.style] ?? styles.outdoors, center: latest.current.center?.coordinates ?? worldCenter,
+        zoom: latest.current.center ? 12.1 : worldZoom, minZoom: 0, maxZoom: 19, attributionControl: false, maxPitch: 0, dragRotate: false,
         touchPitch: false, canvasContextAttributes: { antialias: true },
       });
       map.touchZoomRotate.disableRotation();
@@ -226,6 +231,7 @@ export default function RouteMap(props: MapProps) {
       callback([center.lng, center.lat], mappedFeatures(map, [center.lng, center.lat]));
     };
     map.on("moveend", () => {
+      setZoom(map.getZoom());
       const center = map.getCenter().wrap();
       latest.current.onMapCenter?.([center.lng, center.lat], []);
       reported = "";
@@ -234,6 +240,10 @@ export default function RouteMap(props: MapProps) {
     map.on("idle", reportCenter);
     map.on("click", event => {
       if (latest.current.onPick) {
+        if (map.getZoom() < 8) {
+          map.easeTo({ center: event.lngLat, zoom: Math.min(9, map.getZoom() + 4), duration: 380 });
+          return;
+        }
         latest.current.onPick([event.lngLat.wrap().lng, event.lngLat.lat]);
         return;
       }
@@ -289,12 +299,13 @@ export default function RouteMap(props: MapProps) {
     const map = instance.current;
     if (!map) return;
     if (!routes.length) {
-      map.easeTo({ center: center.coordinates, zoom: Math.max(map.getZoom(), 11.7), duration: 650 });
+      map.easeTo({ center: center?.coordinates ?? worldCenter, zoom: center ? Math.max(map.getZoom(), 11.7) : worldZoom, duration: 650 });
       return;
     }
     const bounds = new maplibregl.LngLatBounds();
     for (const route of routes) for (const segment of route.geometry) for (const point of segment) {
-      const longitude = center.coordinates[0] + (((point[0] - center.coordinates[0] + 540) % 360) - 180);
+      const anchor = center?.coordinates[0] ?? routes[0].geometry[0]?.[0]?.[0] ?? 0;
+      const longitude = anchor + (((point[0] - anchor + 540) % 360) - 180);
       bounds.extend([longitude, point[1]]);
     }
     if (!bounds.isEmpty()) map.fitBounds(bounds, { padding: 64, duration: 700, maxZoom: 16 });
@@ -331,7 +342,7 @@ export default function RouteMap(props: MapProps) {
   return <div className={`map-frame ${full ? "map-full" : ""}`}>
     <div ref={node} className="map-canvas" aria-label="Interactive geographic map" />
     {status !== "error" && <div className="map-buttons">
-      <button type="button" className="icon-button" aria-label="Use my location" title="Use my location" onClick={props.onLocate}><Crosshair size={18}/></button>
+      <button type="button" className="icon-button" aria-label={props.routes.length ? "Fit route to map" : "Use my location"} title={props.routes.length ? "Fit route to map" : "Use my location"} onClick={props.onLocate}><Crosshair size={18}/></button>
       <button type="button" className="icon-button" aria-label="Map styles" title="Map styles" aria-expanded={layers} onClick={() => setLayers(!layers)}><Layers3 size={18}/></button>
       <button type="button" className="icon-button" aria-label={full ? "Exit fullscreen map" : "Fullscreen map"} title={full ? "Exit fullscreen" : "Fullscreen"} onClick={() => setFull(!full)}>{full ? <Minimize size={17}/> : <Maximize size={17}/>}</button>
       <div className="zoom-buttons"><button type="button" className="icon-button" aria-label="Zoom in" onClick={() => instance.current?.zoomIn()}><Plus size={18}/></button><button type="button" className="icon-button" aria-label="Zoom out" onClick={() => instance.current?.zoomOut()}><Minus size={18}/></button></div>
@@ -345,7 +356,7 @@ export default function RouteMap(props: MapProps) {
       <label><span className="sr-only">Route visualization</span><select value={mode} onChange={event => setMode(event.target.value as RouteMode)}>{modes.map(value => <option key={value} value={value}>{mapModes[value]}</option>)}</select></label>
       {legend.length ? <ul aria-label="Route legend">{legend.map(([label, color]) => <li key={label}><i style={{ background: color }}/>{label}</li>)}</ul> : mode === "repeat" && <span>No repeated mapped edges</span>}
     </div>}
-    {props.onPick && <div className="map-pick" role="status">{props.pickLabel} · click or tap the map</div>}
+    {props.onPick && <div className="map-pick" role="status">{zoom < 8 ? "Zoom in to pick a point" : props.pickLabel}<button type="button" className="plain-icon" aria-label="Cancel map selection" onClick={props.onCancelPick}><X size={16}/></button></div>}
     {status === "loading" && <div className="map-feedback"><span className="spinner"/> Loading map…</div>}
     {status === "error" && <div className="map-feedback map-error">Map unavailable <button type="button" className="text-button" onClick={() => { setStatus("loading"); setRetry(retry + 1); }}>Retry</button></div>}
   </div>;

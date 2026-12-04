@@ -1,25 +1,14 @@
 "use client";
 
-import { ArrowLeft, ArrowRight, Bookmark, Check, ChevronDown, CircleHelp, Compass, Crosshair, Flag, MapPin, Plus, Route as RouteIcon, SlidersHorizontal, X } from "lucide-react";
+import { Bookmark, Check, ChevronDown, CircleHelp, Crosshair, Flag, MapPin, Plus, SlidersHorizontal, X } from "lucide-react";
 import { useState } from "react";
-import { activities, changeActivity, environments, formatDistance, hills, inKm, inUnits, planSchema, qualities, shapes, surfaces, type Activity, type Place, type Plan, type Units } from "@/lib/model";
+import { activities, changeActivity, environments, formatDistance, hills, inKm, inUnits, qualities, shapes, surfaces, type Activity, type DraftPlan, type Place, type Plan, type Units } from "@/lib/model";
 import { activityIcons, HillTrace, ShapeTrace } from "./icons";
 import PlaceSearch from "./place-search";
 
-export const steps = [
-  { name: "Activity", title: "How are you getting out?", sub: "Choose an activity and the kind of outing you have in mind." },
-  { name: "Start", title: "Where are you starting?", sub: "Search for a place, choose from your locations, or pick a point on the map." },
-  { name: "Distance", title: "How far do you want to go?", sub: "Set a target distance or plan around the time you have." },
-  { name: "Shape", title: "What shape fits your outing?", sub: "Tell us how you want the route to start, end, and move between them." },
-  { name: "Terrain", title: "What do you want underfoot?", sub: "Choose surfaces and surroundings you’d enjoy. Coverage varies by location." },
-  { name: "Elevation", title: "How much climbing feels right?", sub: "Pick an elevation preference or set your own range." },
-  { name: "Priorities", title: "What else matters to you?", sub: "Preferences help rank routes when the geographic data supports them." },
-  { name: "Review", title: "Ready to find your route?", sub: "Review the plan before Wayform checks the real path network." },
-] as const;
-
 export type PickKind = "start" | "end" | "waypoint" | "avoid";
 export type FieldsProps = {
-  plan: Plan; update: (patch: Partial<Plan>) => void; units: Units; onActivity?: (activity: Activity) => void;
+  plan: DraftPlan; update: (patch: Partial<DraftPlan>) => void; units: Units; onActivity?: (activity: Activity) => void;
   starts: Place[]; recentPlaces: Place[]; onStart: (place: Place) => void;
   onSaveStart: () => void; onLocate: () => void;
   pick: PickKind | null; onPick: (kind: PickKind) => void;
@@ -66,7 +55,7 @@ export function PlanFields({ step, ...props }: FieldsProps & { step: number }) {
     case 1:
       return <div className="field-stack">
         <PlaceSearch label="Starting location" current={plan.start} onSelect={chooseStart}/>
-        <div className="button-row wrap"><button type="button" className="button secondary" onClick={onLocate}><Crosshair size={16}/> Use my location</button><button type="button" className="button secondary" aria-pressed={pick === "start"} onClick={() => onPick("start")}><MapPin size={16}/> Pick on map</button><button type="button" className="button secondary" onClick={onSaveStart}><Bookmark size={16}/> Save start</button></div>
+        <div className="button-row wrap"><button type="button" className="button secondary" onClick={onLocate}><Crosshair size={16}/> Use my location</button><button type="button" className="button secondary" aria-pressed={pick === "start"} onClick={() => onPick("start")}><MapPin size={16}/> Pick on map</button><button type="button" className="button secondary" disabled={!plan.start} onClick={onSaveStart}><Bookmark size={16}/> Save start</button></div>
         {[{ label: "Saved starts", values: starts }, { label: "Recent starts", values: recentPlaces }].filter(group => group.values.length).map(group => <div key={group.label}><h3 className="field-title">{group.label}</h3><div className="chips">{group.values.map(place => <button type="button" key={place.coordinates.join(",")} onClick={() => chooseStart(place)}>{place.label}</button>)}</div></div>)}
       </div>;
     case 2:
@@ -124,55 +113,4 @@ export function PlanFields({ step, ...props }: FieldsProps & { step: number }) {
     default:
       return null;
   }
-}
-
-export function Wizard({ step, setStep, generate, busy, edit, ...props }: FieldsProps & {
-  step: number; setStep: (step: number) => void; generate: () => void; busy: boolean; edit: boolean;
-}) {
-  const { plan, units } = props;
-  const [error, setError] = useState("");
-  const terrainQuestion = {
-    run: "Choose the surfaces you want for this run. For a specific workout section, open the workout builder.",
-    walk: "Pick walking surfaces, parks, or waterfronts. Confirm accessibility with a trusted local source.",
-    hike: "Choose terrain and viewpoints. Trail difficulty is shown only where it is tagged.",
-    road: "Choose road surfaces. For a minimum share of mapped cycling paths, use Advanced Builder.",
-    gravel: "Choose gravel, pavement, or a mix. Untagged surfaces are listed as unknown.",
-    mtb: "Choose your preferred trail surfaces. Check technical ratings and current access before riding.",
-  };
-  const sections = [
-    activities[plan.activity].label + " · " + plan.subtype,
-    plan.start.label,
-    `${formatDistance(plan.km * 1000, units)} · ±${plan.tolerance}% tolerance${plan.priorities?.distance === "required" || (plan.priorities?.distance === undefined && plan.strictDistance) ? " · required" : ""}`,
-    [shapes[plan.shape], plan.shape === "point" && plan.end?.label, plan.waypoints.length > 0 && `${plan.waypoints.length} waypoint(s)`, plan.avoid.length > 0 && `${plan.avoid.length} avoid area(s)`].filter(Boolean).join(" · "),
-    [...plan.surface, ...plan.environment].join(", ") || "Any surface or surroundings",
-    [plan.hill, plan.maxGrade !== undefined && `up to ${plan.maxGrade}% grade`, (plan.strictGain || plan.strictGrade) && "required limit"].filter(Boolean).join(" · "),
-    [...plan.quality, ...(plan.workout ? [`${plan.workout.parts.length} workout components`] : []), ...Object.entries(plan.priorities ?? {}).filter(([, value]) => value === "required" || (typeof value === "object" && value.level === "required")).map(([key]) => `Required ${key}`)].join(", ") || "No extra preferences",
-  ];
-  const next = () => {
-    const checked = planSchema.safeParse(plan);
-    if (!checked.success) {
-      const paths = [["activity", "subtype"], ["start"], ["km", "minKm", "maxKm", "tolerance"], ["shape", "end", "waypoints", "avoid"], ["surface", "environment"], ["hill", "minGain", "maxGain", "strictGain", "strictGrade", "maxGrade"], ["quality"]];
-      const problem = checked.error.issues.find(issue => step === 7 || paths[step]?.includes(String(issue.path[0])));
-      if (problem) {
-        setError(problem.message);
-        return;
-      }
-    }
-    setError("");
-    if (step === 7) generate();
-    else setStep(step + 1);
-  };
-  return <div className="wizard">
-    <div className="wizard-top"><div className="eyebrow">{edit ? "Route editor" : "Route planner"}</div><span>{step + 1} / {steps.length}</span></div>
-    <div className="progress-steps" aria-label="Planning steps">{steps.map((item, index) => <button type="button" key={item.name} className={index <= step ? "reached" : ""} aria-current={index === step ? "step" : undefined} aria-label={item.name} title={item.name} onClick={() => { setError(""); setStep(index); }}/>)}</div>
-    <h1>{steps[step].title}</h1><p className="muted intro">{step === 4 ? terrainQuestion[plan.activity] : steps[step].sub}</p>
-    {step === 7 ? <div className="review-list">{sections.map((value, index) => <button type="button" key={index} onClick={() => { setError(""); setStep(index); }}><span><strong>{steps[index].name}</strong><small>{value}</small></span><span className="text-link">Edit</span></button>)}</div> : <PlanFields key={step} step={step} {...props}/>}
-    {error && <p className="inline-error" role="alert">{error}</p>}
-    <div className="wizard-actions">
-      <button type="button" className="button secondary" disabled={step === 0 || busy} onClick={() => { setError(""); setStep(step - 1); }}><ArrowLeft size={17}/> Back</button>
-      {step >= 4 && step < 7 && <button type="button" className="text-button" onClick={next}>Skip</button>}
-      <button type="button" className="button primary" disabled={busy} onClick={next}>{step === 7 ? <><RouteIcon size={18}/> {edit ? "Regenerate routes" : "Generate routes"}</> : <>Continue <ArrowRight size={17}/></>}</button>
-    </div>
-    {step === 7 && <p className="privacy-line"><Compass size={15}/> Generation sends your planning locations to openrouteservice.</p>}
-  </div>;
 }

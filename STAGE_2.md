@@ -1,6 +1,6 @@
 # Wayform Stage 2
 
-All three planners use `POST /api/routes`. Quick Generate uses saved defaults and asks for activity, start, and distance or duration. Personalized Route remembers the last successful plan per activity. Advanced Builder opens on a map and exposes required and preferred constraints, typed waypoint and avoidance editing, and a workout builder. The on-device language parser previews recognized settings and asks the user to confirm places, waypoint and avoid requests. It does not call an AI service.
+The map-first planner uses `POST /api/routes`. Quick plan uses a chosen start and saved activity defaults. The guided flow remembers the last successful plan per activity. The Details stage exposes required and preferred constraints, waypoint and avoidance editing, and a workout builder. The on-device language parser previews recognized settings and asks the user to confirm places, waypoint and avoid requests. It does not call an AI service.
 
 ## Candidate generation
 

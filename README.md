@@ -1,6 +1,6 @@
 # Wayform
 
-Wayform plans real running, walking, hiking, road, gravel, and mountain-bike routes. Choose a starting point, set preferences, compare routed options, and export a GPX track. The original product specification is in [PRODUCT_SPEC.md](PRODUCT_SPEC.md). See [Stage 2](STAGE_2.md) for the current planning modes, scoring methodology, map layers, and integration limits.
+Wayform plans real running, walking, hiking, road, gravel, and mountain-bike routes. Choose a starting point, set preferences, compare routed options, and export a GPX track. The unified product brief is in [PRODUCT_BRIEF.md](PRODUCT_BRIEF.md). The original product specification is preserved in [PRODUCT_SPEC.md](PRODUCT_SPEC.md). See [Stage 2](STAGE_2.md) for the current planning modes, scoring methodology, map layers, and integration limits.
 
 ## Start locally
 
@@ -20,7 +20,7 @@ Open [http://localhost:3000](http://localhost:3000). You can view the map, searc
 2. Open the [account dashboard](https://account.heigit.org/dashboard). If you are starting at the [HeiGIT Playground](https://playground.heigit.org/), use its account menu to open the dashboard.
 3. Under **API keys**, request a **Standard** key with access to openrouteservice. The Standard plan is free within the published limits. Check the provider’s [plans and terms](https://account.heigit.org/info/plans) for your intended use and usage limits before going public.
 4. Copy the generated key into `.env.local` as `ORS_API_KEY=your_key`. Restart the server. On Railway, add the same variable to the Wayform service and redeploy.
-5. Open **Create → Review → Generate routes** to confirm the key works. The default starting point is Boulder, Colorado. The app calls [HeiGIT’s current Directions API](https://api.heigit.org/openrouteservice/v2/directions) on the server with the key in the Authorization header.
+5. Open **Create → Review → Generate routes** to confirm the key works. Choose a starting point by searching, selecting on the map, or explicitly sharing your current location. The app calls [HeiGIT’s current Directions API](https://api.heigit.org/openrouteservice/v2/directions) on the server with the key in the Authorization header.
 
 Keep the key out of commits, browser code, and `NEXT_PUBLIC_*` variables. `GET /api/config` reports only whether the variable is set. It does not validate a key.
 
@@ -82,7 +82,7 @@ node --import tsx --input-type=module -e '
   const response = await fetch("http://localhost:3000/api/routes", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(defaultPlan),
+    body: JSON.stringify({ ...defaultPlan, start: { label: "Boulder test point", coordinates: [-105.27055, 40.015] } }),
   });
   const result = await response.json();
   if (!response.ok || !result.routes?.length) throw new Error(result.error || "No route returned");

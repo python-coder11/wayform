@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
-import { defaultPlan, type Route } from "../lib/model";
+import { type Route } from "../lib/model";
+import { chooseStart, defaultPlan } from "./fixtures";
 
 const track = `<?xml version="1.0" encoding="UTF-8"?>
 <gpx version="1.1" creator="Wayform test" xmlns="http://www.topografix.com/GPX/1/1">
@@ -18,19 +19,19 @@ function navigation(page: Page, mobile: boolean) {
 
 test("home opens a tailored multisport plan and offers manual location input", async ({ page, isMobile }) => {
   await page.goto("/");
-  await expect(page.getByRole("heading", { name: "Make it your route." })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Where to?" })).toBeVisible();
   await expect(navigation(page, isMobile).getByRole("button", { name: "Home" })).toHaveAttribute("aria-current", "page");
-  await page.getByRole("button", { name: /Scenic walk Make time/ }).click();
-  await expect(page.getByLabel("Activity type")).toHaveValue("Scenic walk");
-  await page.getByRole("button", { name: "Continue" }).click();
-  await page.getByRole("textbox", { name: "Starting location" }).fill("40.02, -105.28");
-  await page.getByRole("button", { name: "Search for starting location" }).click();
-  await page.getByRole("button", { name: "40.02000, -105.28000" }).click();
-  await expect(page.locator(".current-place").getByText("40.02000, -105.28000", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: /Scenic walk/ }).click();
+  await chooseStart(page, "40.02, -105.28");
+  await expect(page.getByRole("heading", { name: "How are you getting out?" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Scenic walk", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await page.getByRole("button", { name: "Start", exact: true }).click();
+  await expect(page.locator(".picked-start").getByText("40.02000, -105.28000", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Save start" }).click();
   await expect(page.getByText("Starting location saved on this device.")).toBeVisible();
-  await page.getByRole("button", { name: "Review", exact: true }).click();
-  await expect(page.getByRole("button", { name: /Terrain.*Parks and green spaces/ })).toBeVisible();
+  await page.getByRole("button", { name: "Details", exact: true }).click();
+  await page.getByText("Surface and surroundings", { exact: true }).click();
+  await expect(page.getByRole("button", { name: "Parks and green spaces", exact: true })).toHaveAttribute("aria-pressed", "true");
 });
 
 test("configured endpoint status and bad requests use structured errors", async ({ request }) => {
@@ -90,20 +91,24 @@ test("results UI compares, saves and reopens an alternative for real recalculati
     await request.fulfill({ json: { routes: [makeFixtureRoute(1), makeFixtureRoute(2)] } });
   });
   await page.goto("/");
-  await page.getByRole("button", { name: "Create a route", exact: true }).click();
-  await page.getByRole("button", { name: "Review", exact: true }).click();
-  await page.getByRole("button", { name: "Generate routes", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "Choose your route." })).toBeVisible();
-  await page.getByRole("button", { name: /Alternative 2/ }).click();
+  await chooseStart(page);
+  await page.getByRole("button", { name: "Quick plan" }).click();
+  await page.getByRole("button", { name: "Find routes", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Choose a route" })).toBeVisible();
+  await page.getByRole("button", { name: /Route 2/ }).click();
   await expect(page.getByRole("heading", { name: "Fixture route 2" })).toBeVisible();
+  await page.goBack();
+  await expect(page.getByRole("heading", { name: "Plan a route" })).toBeVisible();
+  await page.goForward();
+  await expect(page.getByRole("heading", { name: "Fixture route 2" })).toBeVisible();
+  await page.getByText("Conditions and data", { exact: true }).click();
   await expect(page.getByRole("listitem").filter({ hasText: "Surface coverage is incomplete." })).toBeVisible();
   await page.getByRole("button", { name: "Save route", exact: true }).click();
   await expect(page.getByRole("button", { name: "Saved", exact: true })).toBeDisabled();
   await page.getByRole("button", { name: "Edit route", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "How far do you want to go?" })).toBeVisible();
-  await page.getByRole("spinbutton", { name: "Target distance (km)" }).fill("7");
-  await page.getByRole("button", { name: "Review", exact: true }).click();
-  await page.getByRole("button", { name: "Regenerate routes", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "Choose your route." })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Give it a shape." })).toBeVisible();
+  await page.getByRole("spinbutton", { name: "Distance" }).fill("7");
+  await page.getByRole("button", { name: "Update route", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Choose a route" })).toBeVisible();
   expect(posted).toBe(2);
 });

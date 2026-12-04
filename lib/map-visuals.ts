@@ -1,7 +1,7 @@
 import { crowDistance, destination, type Point, type Route } from "./model";
 import { indexedGrades, workoutColors } from "./route-intelligence";
 
-export const routeColors = ["#276348", "#8060a5", "#a05a32", "#3e6988"];
+export const routeColors = ["#007e72", "#7542bb", "#ac472b", "#255fb1"];
 export const mapModes = { standard: "Route", gradient: "Gradient", surface: "Surface", workout: "Workout", direction: "Direction", repeat: "Repeated sections" } as const;
 export type RouteMode = keyof typeof mapModes;
 type Span = { geometry: Point[]; color: string; label: string };
